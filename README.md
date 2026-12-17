@@ -1,6 +1,47 @@
-# DirtTownMoneyMatters 0.2.20
+# DirtTownMoneyMatters 0.2.27
 
-Windows x64 test build for Dirt Town. Install Mod Loader 4.0.1 or later and extract the runtime ZIP into the game's Mods directory. Replace both files in the existing DirtTownMoneyMatters folder on the host and every guest. The game executable and version.dll are unchanged.
+Windows x64 test build for Dirt Town. Install Mod Loader 4.0.1 or later and extract the runtime ZIP into the game's Mods directory. Replace both files in the existing DirtTownMoneyMatters folder on each PC running the mod. A vanilla host needs no installation. The game executable and version.dll are unchanged.
+
+## Changes in 0.2.27
+
+On the guest PC, pressing **OK** immediately closes the version warning and releases the mouse. Money Matters sends the acknowledgment in the background. After the host removes the guest, Dirt Town handles its own **Removed from the game** screen and **Back to menu** button.
+
+To test with two PCs, leave 0.2.26 on the host and install 0.2.27 on the guest. Join an active contract and press **OK** on the guest. The warning should close with that click. Once Dirt Town shows its removal screen, choose **Back to menu**. For normal play, use 0.2.27 on both PCs.
+
+## Changes in 0.2.26
+
+This version-only build enabled testing the mismatch prompt against 0.2.25.
+
+## Changes in 0.2.25
+
+- On joining an active Money Matters game, the guest and host compare their exact mod versions before exchanging the ledger. When they differ, the guest sees both versions in a modal. Pressing **OK** asks the host to kick that guest. The player can update and rejoin.
+- Matching versions synchronize normally. A disabled host or a host that never replies leaves the guest in normal Dirt Town gameplay.
+- Install this build on all participating PCs. The new network format starts here. Contract files and map saves are unchanged.
+
+## Changes in 0.2.24
+
+- Each game startup leaves the clipboard closed and **Enable Money Matters** unchecked. The last contract stays selected. Starting the game leaves its ledger and timed rules intact.
+- Choose **Money Matters** at the right end of the bottom-left menu buttons. The red **X** closes the clipboard and restores the Job Ticket. Reopening in the same session retains the checkbox, draft, selections and job order.
+- The button joins the native row after the game submits its controls. It moves with new buttons and changing label widths. If the row runs out of room, the button moves above it. A build with a working Site Register but an unrecognized button strip gets a compact opener in the clipboard area.
+- The mod now identifies more game data at startup, including the network send method, vehicle orientation methods, control state and engine readings. The save and network formats are unchanged. See [build compatibility](COMPATIBILITY.md) for the checks and remaining requirements.
+
+## Changes in 0.2.23
+
+- Fixed an empty Forward Station shop when joining a vanilla host. Each guest starts with normal prices, purchases, unlocks, credits and F10 access. The guest asks the host whether Money Matters is enabled. If the host says no or never replies, normal play continues indefinitely.
+- A delayed confirmation applies to the current join only. Money Matters saves the guest’s ordinary balance when the host confirms, then uses the host’s ledger. Losing contact after confirmation keeps the contract rules in effect during resynchronization.
+- The fix runs on the guest. Your existing contracts, map saves, player profile and network format need no migration.
+
+## Changes in 0.2.22
+
+- Normal solo and hosted maps leave `*.save.DirtTownMoneyMatters` and `DirtTownMoneyMatters-*.last` absent. The host tells guests that Money Matters is off using temporary session data. Opening the shop or joining as a guest does not create a ledger.
+- Opening a map with a disabled standalone ledger leaves that file untouched. An existing active legacy ledger still resumes. The mod never removes old files on its own.
+- Numbered contracts continue to save their own ledger and private maps. The contract and multiplayer formats are unchanged.
+
+## Changes in 0.2.21
+
+- Solo players, hosts and guests keep their normal Forward Station unlocks and credits. Contract autosaves and exit saves leave the local `owned.toml` untouched. Entering a normal map loads the player's original profile. Normal purchases and unlocks save as usual.
+- Contract purchases, prices and balances still use the contract ledger. Equipment removed from a multiplayer map stays confined to that map's private save.
+- Install the update on each PC. Each player protects their own profile locally. Upgrading preserves the current profile and cannot recover a class that was already missing. The contract save and network formats are unchanged.
 
 ## Changes in 0.2.20
 
@@ -57,7 +98,7 @@ See [Build compatibility](COMPATIBILITY.md) for test coverage, the read-only bui
 - Maps present at creation are locked. On contracts created before 0.2.14, all maps already on the list count as original. Once a site is in a saved contract, its save selector is locked.
 - Use **−** in either list to remove an unplayed addition. Hover over a disabled **−** to see why the map is locked.
 - Removing a map updates the job numbers, total task percentage and launch selection. Other maps keep their own files and progress. The removed map’s private save stays on disk. Adding that site again uses the newly selected save or a new world. The contract keeps its settings, balances, vehicle unlocks and operator history.
-- Install 0.2.20 on the host and each guest. 0.2.14 reads extended contracts but allows played maps to be removed. Versions before 0.2.14 cannot read an extended map list.
+- Install 0.2.27 on the host and each guest. 0.2.14 reads extended contracts but allows played maps to be removed. Versions before 0.2.14 cannot read an extended map list.
 
 ## Changes in 0.2.13
 
@@ -76,7 +117,7 @@ See [Build compatibility](COMPATIBILITY.md) for test coverage, the read-only bui
 
 ### Clipboard controls
 
-- Enabling Money Matters hides the yellow Job Ticket, its buttons and the line from the selected site. Disabling Money Matters restores them. Site Register and More Options stay available in both modes.
+- Enabling Money Matters hides the yellow Job Ticket, its buttons and the line from the selected site. Closing the clipboard or disabling Money Matters restores them. Site Register and More Options stay available in both modes.
 - Configure now uses the station’s preview lookup for the grid and the selected item. The game supplies the menu renderer before any playable map has loaded. Pack images and generic illustrations remain available as fallbacks.
 - Choosing a save updates the map name and filename and changes the matching entry in the draft queue. Choose **New map** to remove that save choice.
 - **New contract** keeps the current Enable setting. The new contract has its own number, empty queue and fresh settings. Existing contracts retain their saved settings.
@@ -87,14 +128,16 @@ The mod looks up the menu functions in the installed executable at startup. In M
 
 ## Contract clipboard
 
-At the main menu look immediately left of Site Register. The clipboard starts with a random five-digit number. The first draft starts with Money Matters disabled. The controls below the checkbox stay gray and inactive until you enable it.
+Choose **Money Matters** in the bottom-left row of the main menu. The clipboard opens to the left of Site Register. Each time you start Dirt Town, the checkbox starts off, even for an existing contract. New drafts get a random five-digit number. The controls below the checkbox stay gray and inactive until you enable it.
+
+Use the red **X** in the top right to close the clipboard. This returns the native Job Ticket and preserves the draft. The **Money Matters** button opens the clipboard again. A guest joining multiplayer still needs confirmation from the host before contract rules take effect.
 
 1. Check **Enable Money Matters**. A new contract starts as a draft with **Configure** disabled.
 2. In **Contracts to choose from**, the most recent save for each site is selected by default. Click the selector to pick a file or **New map**. The selector displays the site name for a saved game. **Map Save** shows the filename. You can change it after adding a site and before creating the contract. If a site has no saved game, **Map Save** reads **New Save**. Hover over a shortened filename for the full name. Scroll either list to see more rows.
 3. Press **+** to put a site into **Jobs to Complete**. Use **−** in either list to remove it from the draft. Change the order by removing a site and adding it again. Each site can be on the list once.
-4. **Create Contract** saves the map list. Open **Configure** to set prices, starting funds and shop rules before launch. Joined guests have read-only rules. Check the highlighted row and choose **Solo** or **Multiplayer** to start the named map. Dirt Town handles world creation, loading, hosting and its normal confirmation dialogs. The launch buttons stay available when a contract is reopened.
+4. **Create Contract** saves the map list. Open **Configure** to set prices, starting funds and shop rules before launch. Joined guests have read-only rules. Check the highlighted row and choose **Solo** or **Multiplayer** to start the named map. Dirt Town handles world creation, loading, hosting and its normal confirmation dialogs. After a restart, check **Enable Money Matters** to use the launch buttons.
 5. Save your world and return to the main menu. After all verified objectives are complete, the next launch starts the next job. Resolve outstanding deliveries and rescues first. A previously saved contract site with no objectives still offers **Finish job** with a confirmation after at least eight seconds of empty task lists in play. This action never grants an objective payout.
-6. Click the contract number to select a saved contract or start a new one. The game opens the most recently modified contract by default. Use the clipboard's launch buttons to continue it. A missing save blocks the launch, so the mod cannot silently replace it with a new world.
+6. Click the contract number to select a saved contract or start a new one. The clipboard selects the most recently modified contract by default. Use the clipboard's launch buttons to continue it. A missing save blocks the launch, so the mod cannot silently replace it with a new world.
 
 ### Files and balances
 
@@ -106,7 +149,7 @@ The host stores contracts under `DirtTownMoneyMatters/Contracts` in the Dirt Tow
 
 Older contracts retain their journals. The first time you launch each old map, the mod copies its linked save into the contract folder. Keep the source available until then. The mod never intentionally launches an original save for contract play. If the game functions for private paths cannot be verified, the clipboard refuses to launch.
 
-By default, balances, unlocks and shop settings follow the crew across a contract. Revisiting a completed map preserves the other maps’ progress and restores that map’s starting funds restrictions. The same ledger applies to every map in the contract. No separate transfer is required. Contracts do not read or replace the last ordinary map ledger. Use 0.2.20 on the host and all guests.
+By default, balances, unlocks and shop settings follow the crew across a contract. Revisiting a completed map preserves the other maps’ progress and restores that map’s starting funds restrictions. The same ledger applies to every map in the contract. No separate transfer is required. Numbered contracts keep their funds and unlocks separate from legacy standalone maps. Use 0.2.27 on the host and all guests.
 
 ### Verification
 
@@ -116,7 +159,7 @@ The deletion tests cover Cancel, Escape, confirmation, recent gameplay writes, c
 
 The offline suite checks register discovery on builds 27366926 (25c710534b58) and 27345207 (3c3449b46d64). It simulates 60 background steps before the register opens and varies the number of simulation steps between menu frames. At 2560 × 1440 and 125% scaling it checks that the same button stays under a stationary pointer for 3,000 frames, 30 clicks toggle exactly 30 times, and a 240-frame hold toggles only upon release. Other checks cover dragging away, clicking the label, popups, Configure, four launch choices, saved settings, a pending launch and an outstanding contract write on return from a map.
 
-The menu tests simulate a separate graphics device for the start screen, missing texture frames, a pack preview, both versions of the ticket and the connector arrow. Mouse clicks change the file for an already queued map and select a new contract with the switch on and off. Storage tests cover rollback when a source is missing, moving the original after creation, reopening an older contract and replaying a finished map while another is at 3 of 8 tasks. The Operators popup is checked at five resolutions and after disabling Money Matters. The history test restarts the contract with no guest or shop catalog and checks names, unlocks, balances, spending and income against the committed purchases and payouts.
+The menu tests exercise the native row with extra controls, different label widths, an overflowing row, a missing row hook, repeated opening and red X clicks. They also simulate a separate graphics device for the start screen, missing texture frames, a pack preview, both versions of the ticket and the connector arrow. Mouse clicks change the file for an already queued map and select a new contract with the switch on and off. Storage tests cover rollback when a source is missing, moving the original after creation, reopening an older contract and replaying a finished map while another is at 3 of 8 tasks. The Operators popup is checked at five resolutions and after disabling Money Matters. The history test restarts the contract with no guest or shop catalog and checks names, unlocks, balances, spending and income against the committed purchases and payouts.
 
 These tests run offline. Live Windows rendering, audio and Steam hosting remain unverified. A successful menu setup reports `Configure pictures = shop previews` and `Job Ticket = linked to Enable Money Matters`. If the required calls change in a future build, the affected feature falls back to illustrations or the game's own ticket. In Mods/modloader.log, a new session should report `Map session ready` only after a playable map starts.
 
@@ -138,7 +181,7 @@ The host’s **F2 → Funding** tab replaces **Starting Funds**. Forwarding star
 
 ## Contract settings
 
-The host and guests should all use 0.2.20. Older versions cannot read a new multiplier record. Previous contracts default to 1.00x until the host changes the value. The contract number in the header identifies the settings being edited. Configure opens only for a saved contract and writes changes directly to its own journal. The game validates the filename and number inside the file before writing.
+The host and guests should all use 0.2.27. Older versions cannot read a new multiplier record. Previous contracts default to 1.00x until the host changes the value. The contract number in the header identifies the settings being edited. Configure opens only for a saved contract and writes changes directly to its own journal. The game validates the filename and number inside the file before writing.
 
 Use **Enable Money Matters** on the clipboard to leave or resume Money Matters. Leaving during either 24-hour rule lock keeps the selected contract's rules active when it is resumed. You can use another contract or launch an unrelated map in the meantime.
 
@@ -147,7 +190,7 @@ Use **Enable Money Matters** on the clipboard to leave or resume Money Matters. 
 - Open **F2 → Shop Rules** as the host to set **Disable F10 spawning** and **Rescues are expensive**. Guests see the saved rules when they press F2.
 - A player's first successful purchase locks their starting funds on the current map. Money Matters remembers this by Steam ID across reconnects and restarts. Each new map starts with its own record. A forwarded item is not a new purchase.
 - The Funding panel replaces the editor with **Starting funds locked** after the first receipt. Earnings, further purchases and forwarding still work. A material order counts once delivery succeeds.
-- Install 0.2.20 on every computer. The saved history reconstructs starting funds even for operators who are offline.
+- Install 0.2.27 on every computer. The saved history reconstructs starting funds even for operators who are offline.
 
 ## Rescues are expensive
 
@@ -202,7 +245,7 @@ The host saves absolute deadlines with the map. Time away counts toward the dead
 - New operators start with $20,400. Existing operators keep their balances by default. The host can set up to $20,400 per player before their first purchase on that map.
 - Shop prices, funds, purchases, the F10 setting and objective progress are sent over the game connection. Each computer keeps a timestamped event log beside the DLL.
 - Automatic pricing is limited to modded vehicles. The host can still edit any available item, including stock vehicles.
-- Open **F2 → Shop Rules** and hover over the F10 confirmation count to check each connected guest. Use 0.2.20 on the host and all guests for matching prices and rules.
+- Open **F2 → Shop Rules** and hover over the F10 confirmation count to check each connected guest. Use 0.2.27 on the host and all guests for matching prices and rules.
 - F2, Escape and the Close button release this mod’s mouse and input focus. If the loader tries to open its spawner while blocked, the mod hides it and asks its Close button to release the loader’s own mouse hold.
 
 ## Changes in 0.1.5
@@ -236,7 +279,7 @@ The fallback illustrations are drawn by the DLL. They represent equipment types 
 
 As host, press **F2** during a contract to open or close the controls. Switch directly between **Shop Prices**, **Funding** and **Shop Rules** using the tabs beneath the contract number. A solo player is the host. You can open it anywhere on the map. If the shop data or save path is still loading, a status panel opens first and switches to the editor automatically.
 
-For an update, replace both files in the existing mod folder on every PC. The new version reads earlier ledgers. Map and objective records require at least 0.1.6. Keep a copy of an older save and its matching ledger if you plan to downgrade. Version 0.2.20 uses the `host controls` setting. The loader adds it with the F2 default even if it previously wrote `host menu = Ctrl+F1` in the INI. The old line is ignored.
+For an update, replace both files in the existing mod folder on every PC. The new version reads earlier ledgers. Map and objective records require at least 0.1.6. Keep a copy of an older save and its matching ledger if you plan to downgrade. Version 0.2.27 uses the `host controls` setting. The loader adds it with the F2 default even if it previously wrote `host menu = Ctrl+F1` in the INI. The old line is ignored.
 
 The log should show `Host controls binding = F2`, `shop integration ready`, and `Map session ready. host, slot 0`. An earlier version could stop at `check 60` when the loader was sharing a shop lookup. This build verifies the original function through Mod Loader and preserves the earlier callback. If the loader cannot verify a hook, F2 shows a startup notice and the original shop stays active.
 
@@ -250,27 +293,27 @@ The log should show `Host controls binding = F2`, `shop integration ready`, and 
 
 ## Player balances
 
-A numbered contract keeps your funds and purchases in its own ledger. Returning operators resume at their contract balance. If the host switches forwarding off, each new unfinished map starts with the configured funds. The game displays each confirmed balance after synchronization. Your PC keeps your ordinary balance locally, passes that original value to the game's normal `owned.toml` saves and restores it on exit. The mod does not send your ordinary balance to the host or other players. If the game build’s profile saves cannot be verified, Money Matters remains inactive.
+A numbered contract keeps your funds and purchases in its own ledger. Returning operators resume at their contract balance. If the host switches forwarding off, each new unfinished map starts with the configured funds. The game displays each confirmed balance after synchronization. Your PC keeps your ordinary balance locally and restores it on exit. The mod does not send your ordinary balance to the host or other players. If the game build’s profile saves cannot be verified, Money Matters remains inactive.
 
-### Legacy standalone map forwarding
+### Normal shop and equipment unlocks
 
-The following rules apply only to older standalone ledgers. The legacy forwarding option has no effect on the player's regular balance.
+Dirt Town stores the classes you have driven or hitched together with your credits in `owned.toml`. During a contract the mod skips both writes to that file, including a final write after a guest disconnects. It leaves an absent profile file absent. No backup or replacement file needs to be copied back on exit. The next normal map reads the original unlocks. The contract's price overrides, sorting and hidden items apply only to its own shop. Normal play uses the game's catalog, purchase rules and prices.
 
-The host's previous map ledger determines opening funds and purchases for a **new** map. A guest cannot supply a starting amount from a different host or from a local profile. The host records the current map, the most recent objective counts and accounts by Steam ID. A file named `DirtTownMoneyMatters-<hostSteamID>.last` in the game profile points to the most recently hosted map ledger.
+To check a session, look in `Mods/DirtTownMoneyMatters/DirtTownMoneyMatters.log` on the affected PC. `LOCAL_PROFILE_PRESERVED` records a skipped profile save. `NATIVE_SHOP` lists the item IDs offered when the regular shop first opens with a populated catalog. An equipment class can be unlocked for spawning without appearing for sale in the native catalog.
 
-| Previous job with this host | Starting funds and purchases |
-| --- | --- |
-| Money Matters off, forwarding off, or no previous job | $20,400 and no inherited purchases |
-| Objectives unfinished, reopened, absent or unverified | $20,400 and no inherited purchases |
-| Forwarding on and every verified objective complete | Each returning Steam ID keeps its balance and purchases. A new player starts with $20,400. |
+### Earlier standalone maps
 
-Check the objective tally and **Funds Forwarded** in F2 before leaving. The host checks every task in the mission state, including hidden tasks. A payout alone does not count as completion. Starting a new job early breaks the chain for everyone.
+Older versions created a `.save.DirtTownMoneyMatters` ledger beside each regular map. The `DirtTownMoneyMatters-<hostSteamID>.last` file contains a path to an older standalone ledger. Neither file is required for numbered contracts.
 
-The new map records the transfer once. A returning Steam ID retains the account even after a name or slot change or a missed job, provided each intervening job also qualifies. A different player who uses that slot receives none of its equipment. **Purchased Items** preserves the original buyer, time and amount. Completed equipment purchases unlock the item for that buyer if available at the new site. Delivered materials carry over as receipts only. Pending and refunded orders do not transfer. The host log records `FORWARDED_FROM` and `FORWARDED_ACCOUNT`.
+A normal game with no standalone ledger or a disabled one uses the regular Dirt Town shop. It never imports funds from the last standalone job. A standalone ledger that was already active can still resume its previous balances, purchases and rules. In that case the host can still update the legacy pointer.
 
-Shop price overrides and starting funds restrictions stay with the original map. Reopening a map resumes its existing ledger without applying a new transfer. A damaged ledger pauses purchases.
+To set aside standalone test data, close Dirt Town and move the corresponding ledger and pointer to a backup folder outside the game profile. Leave the original `.save` files, `owned.toml`, the numbered contract ledgers and their entire folders in place. If you later want the old standalone history, restore the ledger beside its matching save with the game closed.
 
 ## Multiplayer and live event log
+
+Each join starts with regular Dirt Town gameplay, regardless of the guest’s clipboard setting. The guest sends a Hello to the host. Only a valid reply from the host for that join can activate Money Matters. While awaiting confirmation, F2 shows **MONEY MATTERS OFF** and the normal shop remains usable. After confirmation, contract purchases wait for the ledger to finish loading. A new join starts fresh.
+
+On the guest, look for `using the native shop unless the host confirms Money Matters` in `Mods/modloader.log`. A compatible host can then produce `host confirmed Money Matters` or `host confirmed normal play`. A vanilla host can leave the first line unanswered for the entire session.
 
 Open `Mods/DirtTownMoneyMatters/DirtTownMoneyMatters.log` on the host. The mod appends each event and flushes it as it happens. It includes map and account activity, price changes, purchases, deliveries, refunds, earnings, objective totals, legacy forwarding, local balance restoration and guest confirmations. The file contains Steam IDs, display names and balances. Redact private information before sharing. The sidecar holds the recovery data. Deleting a log while the game is closed does not erase purchases.
 
@@ -279,6 +322,14 @@ The mod uses the game's existing reliable multiplayer connection with its own me
 To check a specific price or purchase, find the **PRICE** or **PURCHASE** revision on the host. A **SYNC_TX** line shows the guest slot, Steam ID and revision range submitted. On the same map and connection, **SYNC_ACK** with an `applied_through` number at least as high confirms that guest reported applying the revision. Rejoining clients request missing entries. For F10, check the separate frame-level confirmation below.
 
 Both examined game builds expose eight Steam slots including the host. The mod does not raise the game's own player limit. Its sync logic supports additional slots when the game exposes a compatible, verifiable larger table. The offline tests exercise eight and sixteen players, including a dropped price message, a purchase by every guest and removal from sale.
+
+### Version check
+
+In an active Money Matters game, a mismatch opens a message after the guest loads. It shows the host's version and the guest's version. The host withholds the contract ledger and the guest cannot buy anything through the Forward Station. The guest's usual balance stays intact. Waiting, pressing Escape or opening F2 cannot confirm the dialog. The guest must press **OK** before the host requests a kick. No ban is applied.
+
+The host log records the two releases under `VERSION_HELLO`. The guest logs `VERSION_MISMATCH` when the notice arrives and `VERSION_OK_CLICK` when the player dismisses it. Check the host log for `VERSION_OK` with `kick=sent` and then `DISCONNECTED` for the same slot. The host checks the current connection and Steam identity again before using Dirt Town's Kick action. If the action is unavailable, the host receives a prompt to kick that slot manually.
+
+Both ends must support this exchange. Guests without the plugin and builds predating 0.2.25 cannot report their version or show the new dialog. The host does not infer a mismatch from a silent connection. This check uses the reported version and does not verify the contents of another PC's DLL.
 
 ### Check the contract mode in the log
 
@@ -290,7 +341,7 @@ The host can uncheck the rule after its countdown reaches zero. It stays on unti
 
 While Money Matters is armed, the checkbox blocks the entire Mod Loader spawner panel, including machines, attachments, trailers and its other actions. The shop trailer, purchased items and normal use of spawned equipment stay available. A remapped spawner key opens the same panel and follows the same rule. Other mods' spawning tools are outside this setting.
 
-The loader draws its spawner window after the mod frame callback in 4.0.1. Money Matters suppresses that window during synchronization and while the host blocks it. The mod uses the loader’s Close control to drop a separate spawner mouse hold. It leaves the system keyboard, other mods and the loader configuration alone. A future change to the loader's window or control IDs may require an update.
+The loader draws its spawner window after the mod frame callback in 4.0.1. After the host confirms Money Matters, the mod suppresses that window while loading the contract rules and while the host blocks it. The mod uses the loader’s Close control to drop a separate spawner mouse hold. It leaves the system keyboard, other mods and the loader configuration alone. A future change to the loader's window or control IDs may require an update.
 
 ### Verify a guest
 
@@ -349,9 +400,9 @@ Materials are single deliveries. A refused delivery returns the reserved funds. 
 
 ## Persistence and recovery
 
-For ordinary Site Register launches the host file is named after the game's save path with `.DirtTownMoneyMatters` appended. Move, copy, rename or restore that file together with the corresponding game save. If starting over under a reused save filename, move its previous ledger out of the way first. The file is local to the host. Steam Cloud support for this additional file has not been established.
+For a numbered contract, back up both the `contract_#####.DirtTownMoneyMatters` file and its matching directory on the host. For an active standalone legacy game, keep its existing ledger together with its original map. Steam Cloud support for these files has not been established.
 
-Confirmed changes are flushed to the sidecar independently of Dirt Town autosave. A short final record is discarded on reopening. A corrupted full record or write failure pauses purchases. Keep the original ledger intact if a fault is reported. A ledger contains account numbers, display names, the spawner rule, prices and transactions. Treat it as private save data.
+Confirmed changes are flushed to the active ledger independently of Dirt Town autosave. A short final record is discarded on reopening. A corrupted full record or write failure pauses purchases. Keep the original ledger intact if a fault is reported. A ledger contains account numbers, display names, the spawner rule, prices and transactions. Treat it as private save data.
 
 There is no atomic commit across the game save and the ledger. After a crash, the world can roll back to its previous autosave while the ledger keeps later purchases. A machine unlock remains on the buyer's board. If the crash interrupted a material delivery, open **Funding**, select the player marked with an exclamation mark, check what is in the world and choose **Delivered** or **Refund**. The mod avoids automatically sending a second delivery. If a completed delivery disappeared in a world rollback, the host can compensate by adjusting that player's starting funds.
 
@@ -361,7 +412,7 @@ The manifest allows any game ID. The plugin checks the loader version, API, game
 
 The offline checks simulate Mod Loader 4.0.1 and 4.0.5 with API v5 and two game images, `25c710534b58` and `3c3449b46d64`. The checks cover menu controls, save routines, shop pictures, recovery actions and the in-cab dialog. The tests read all 34 stock entries from each mapped file, exclude the forward station and simulate all 13 vehicle IDs reported by the station in the affected session, late registrations, mismatched entries, removal while opening SHOP, native and extra image paths, plus purchases. Tests cover F2 with a saved legacy shortcut, host access, read-only guest rules, delayed map data, an earlier callback and rejection of mismatched targets. An older December 10 image was rejected. This plugin leaves the companion, loader, Steam installation and game executable unchanged. Tests simulate the game’s autosave and exit routines using different host and guest balances.
 
-Mode tests cover 15 simulated guests, a late join, host-only edits, native shop callbacks, leaving a rescue-locked contract, old saves, and retained accounts. Pricing checks cover the $1,200,000 limit, both decimal separators, stale multiplayer quotes, previous higher prices, old receipts and purchases after an upgrade. The tests also simulate starting funds restrictions, guest reports, an exit before a report arrives, the 200,000 kg boundary, multiple drivers, coupled equipment, 16 simultaneous rescue incidents and a single debit after a restart. The test suite renders five screen sizes including 1600 × 1000. It exercises account and price changes, duplicate and stale transactions, guest requests, a late join, eight accounts, a changed player slot, separate maps, delivery errors, all 239 possible incomplete record lengths, invalid checksums and conflicting writes. It draws the menu with Dear ImGui and simulates clicks. The bridge tests use game files as read-only data and replace the live native game and network calls with fixtures. Steam transport, native item artwork, physical spawning, driver handoff, control focus, Windows storage and restart behavior still need a gameplay test.
+Version tests cover a real ImGui OK click, delayed confirmation, different releases, a second guest, slot reuse, duplicate acknowledgments and rejoining with the correct release. The native kick call is simulated. Guest tests cover 100 unanswered requests, late confirmation, a reply from another guest, stale join tokens, lost contact after confirmation and balance restoration. Mode tests cover 15 simulated guests, a late join, host-only edits, native shop callbacks, leaving a rescue-locked contract, old saves, and retained accounts. Pricing checks cover the $1,200,000 limit, both decimal separators, stale multiplayer quotes, previous higher prices, old receipts and purchases after an upgrade. The tests also simulate starting funds restrictions, guest reports, an exit before a report arrives, the 200,000 kg boundary, multiple drivers, coupled equipment, 16 simultaneous rescue incidents and a single debit after a restart. The test suite renders five screen sizes including 1600 × 1000. It exercises account and price changes, duplicate and stale transactions, guest requests, a late join, eight accounts, a changed player slot, separate maps, delivery errors, all 239 possible incomplete record lengths, invalid checksums and conflicting writes. It draws the menu with Dear ImGui and simulates clicks. The bridge tests use game files as read-only data and replace the live native game and network calls with fixtures. Steam transport, native item artwork, physical spawning, driver handoff, control focus, Windows storage and restart behavior still need a gameplay test.
 
 The rule tests cover opening and canceling the warning, F2 and Escape, loss of the map, guest synchronization, restarts, older saves, renewal and the exact unlock time using a simulated host clock. They also check the displayed countdown at 24:00:00, 23:59:59 and 00:00:01, followed by the unlocked message.
 

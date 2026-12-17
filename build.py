@@ -1,9 +1,15 @@
 """Reproducible Windows x64 build using LLVM-MinGW. Run from the source folder."""
 from pathlib import Path
-import os, subprocess, shutil, zipfile, argparse, hashlib
+import os, subprocess, shutil, zipfile, argparse, hashlib, re
 from concurrent.futures import ThreadPoolExecutor
 root=Path(__file__).resolve().parent
 os.chdir(root)
+version=re.search(r'^version = "([0-9.]+)"',Path('mod.toml').read_text(),re.M)[1]
+parts=version.replace('.',',')
+rc=Path('src/mod.rc').read_text()
+if (f'buildVersion{{{parts}}}' not in Path('src/session.hpp').read_text() or
+        rc.count(parts+',0')!=2 or rc.count('"'+version+'"')!=2):
+    raise RuntimeError('Network, Windows resource and manifest versions must match')
 args=argparse.ArgumentParser()
 args.add_argument('--bin',help='LLVM-MinGW bin folder. Defaults to PATH.')
 cfg=args.parse_args()
@@ -28,7 +34,7 @@ with ThreadPoolExecutor(max_workers=4) as pool:
     objs=list(pool.map(compileunit,[Path('src/mod.cpp'),*sorted(Path('src/imgui').glob('*.cpp'))]))
 dll='DirtTownMoneyMatters.dll'
 subprocess.run([cxx,'-shared','-static','-s','-Wl,--no-insert-timestamp',*objs,'build/meta.res','-o',str(out/dll),'-luser32'],check=True)
-with zipfile.ZipFile(out/'DirtTownMoneyMatters-0.2.20-ExtractToMods.zip','w') as z:
+with zipfile.ZipFile(out/f'DirtTownMoneyMatters-{version}-ExtractToMods.zip','w') as z:
     for path in (out/dll,Path('mod.toml')):
         info=zipfile.ZipInfo('DirtTownMoneyMatters/'+path.name)
         info.external_attr=0o100644<<16
