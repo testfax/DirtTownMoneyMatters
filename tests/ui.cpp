@@ -410,7 +410,7 @@ int main(){
     assert(interactive.selected=="trailer" && string(interactive.amount)=="0");
     s.todo.clear();click(1314,740,false);
     assert(s.todo.size()==1 && s.todo.front().row.kind==Price && s.todo.front().row.money==0);
-    s.host=false;s.total=uint32_t(s.book->journal.size());s.lastReply=s.current;
+    s.host=false;s.advertisedMode=1;s.total=uint32_t(s.book->journal.size());s.lastReply=s.current;
     frame(false);assert(!interactive.admin && s.ready());
     interactive.rules=true;frame(false);frame(false);assert(!interactive.admin && interactive.rules);
     auto guestWindow=ImGui::FindWindowByName("Shop Rules##dtmm");

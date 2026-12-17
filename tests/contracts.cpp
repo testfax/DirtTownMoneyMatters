@@ -72,7 +72,15 @@ static void gameplay(Path folder){
     assert(g.book->stage==1 && g.book->mapName=="FLOWER HILL" && g.book->balance(42)==1034500);
     Record r;r.kind=Earn;r.user=42;r.money=12345;assert(g.enqueue(r));pump(g);
     r={};r.kind=Objectives;r.money=Book::progress(1,2);assert(g.enqueue(r));pump(g);
-    Desk restart;assert(restart.init(folder,42,"Test") && restart.plan.number==id && restart.enabled);
+    const auto length=std::filesystem::file_size(d.editor.path);
+    Desk restart;assert(restart.init(folder,42,"Test") && restart.plan.number==id && !restart.enabled);
+    for(int frame=0;frame<120;++frame)restart.advance();
+    assert(!restart.enabled && restart.parked && restart.editor.armed() && !restart.canEdit());
+    assert(!restart.resolve(rows,true).action && !restart.enter("game/flower",saved,42));
+    assert(std::filesystem::file_size(d.editor.path)==length);
+    restart.enable(true);assert(restart.enabled && !restart.parked);
+    assert(std::filesystem::file_size(d.editor.path)==length);
+    puts("PASS contract starts disabled after restart, retaining the saved rules and account.");
     assert(restart.next()==0 && restart.enter("game/flower",saved,42));
     auto changed=rows;changed[0].saves.erase(changed[0].saves.begin());
     assert(restart.resolve(changed,true).action==2 && restart.prepareLaunch(changed,launch) && launch==saved);

@@ -31,7 +31,8 @@ Session make(Path path,int slot,Id id,string who,Id nonce,bool armForTest=true){
     Session s;
     s.items.emplace("loader",Item{"loader","Loader",110000,Category::Vehicles});
     s.items.emplace("pipe",Item{"pipe","Water pipe",9000,Category::Materials});
-    s.begin(slot==0,id,nonce,who,slot,path);
+    // Construct historical ledgers for the compatibility and migration tests.
+    s.begin(slot==0,id,nonce,who,slot,path,{},{},MapOpen::CreateLegacy);
     if(slot==0){
         flush(s);
         if(armForTest && s.ready() && !s.armed()){assert(s.edit(SystemMode,1));flush(s);}
@@ -69,6 +70,129 @@ int main(){
     for(const char* p:{"-1","0.002","9e2","..","", "999999999999999999999.00","NaN"})assert(!ui::parse(p,ceiling,amount));
     auto folder=std::filesystem::temp_directory_path()/("money-test-"+std::to_string(std::random_device{}()));
     assert(std::filesystem::create_directories(folder));
+    {
+        auto h=make(folder/"version-host",0,42,"Host",101);
+        auto other=make({},1,56,"Player",102);
+        hi(h,other,1,56);
+        assert(other.hostVersion==buildVersion && h.peers[1].version==buildVersion);
+        const auto rows=h.book->journal.size();
+        auto c=make({},2,77,"Guest",103);
+        ++c.version.minor;
+        Message hello,notice,ok,packet;
+        h.online[2]=77;
+        assert(c.forHost(hello) && hello.version==c.version);
+        h.fromGuest(2,77,hello);
+        assert(h.forGuest(2,notice) && notice.type==VersionNotice && notice.valid(notice.size()));
+        assert(!h.forGuest(2,packet) && !notice.count && !notice.total);
+        assert(h.todo.empty() && h.book->journal.size()==rows && !h.book->people.count(77));
+        h.dispatched(2,notice,false);
+        assert(h.forGuest(2,packet) && notice.request==packet.request);
+        auto reject=[&](Message bad){c.fromHost(bad);assert(!c.mismatch() && !c.armed());};
+        auto bad=notice;bad.user=56;reject(bad);
+        bad=notice;bad.version=c.version;reject(bad);
+        bad=notice;++bad.nonce;reject(bad);
+        bad=notice;bad.count=1;reject(bad);
+        bad=notice;put(bad.key,"MM.off");reject(bad);
+        bad=notice;bad.version={};reject(bad);
+        bad=notice;bad.request=0;reject(bad);
+        c.fromHost(notice);
+        assert(c.mismatch() && !c.ready() && !c.armed() && c.blockSpawner());
+        assert(c.hostVersion==h.version && c.version!=c.hostVersion);
+        c.buy("loader",0);assert(!c.sent);
+        c.current+=120000;
+        assert(!c.forHost(ok));
+        c.versionAccepted=true;
+        assert(c.forHost(ok) && ok.valid(ok.size()) && ok.type==VersionOK);
+        h.fromGuest(2,77,ok);assert(!h.peers[2].acknowledged);
+        h.dispatched(2,packet,true);
+        c.fromHost(notice);assert(c.versionAccepted && !c.forHost(ok));
+        c.current+=1000;assert(c.forHost(ok));
+        h.fromGuest(1,56,ok);assert(!h.peers[1].acknowledged && !h.peers[2].acknowledged);
+        h.fromGuest(2,77,ok);assert(h.peers[2].acknowledged);
+        assert(!h.forGuest(2,packet));
+        hi(h,other,1,56);
+        assert(h.book->journal.size()==rows && other.ready());
+        auto updated=make({},2,77,"Guest",104);hi(h,updated,2,77);
+        h.fromGuest(2,77,ok);updated.fromHost(notice);
+        assert(!h.peers[2].acknowledged && !updated.mismatch() && updated.ready());
+        auto disabled=make(folder/"different-disabled",0,42,"Host",105,false);
+        assert(!disabled.armed());
+        disabled.online[2]=77;disabled.fromGuest(2,77,hello);
+        assert(!disabled.forGuest(2,packet) && !disabled.incompatible(disabled.peers[2]));
+        puts("PASS version protocol, wrong and missing notices, no ledger, dropped ACK, second guest, rejoin and disabled host.");
+    }
+    {
+        // No mod on the host. Discovery must not take over the game, even
+        // after many unanswered Hellos. Exercise a late host on the same join.
+        auto guest=make({},4,902,"Guest",733);
+        Message hello;
+        for(int i=0;i<100;++i){
+            guest.current+=60000;
+            assert(guest.forHost(hello) && hello.type==Hello && hello.nonce==733);
+            assert(guest.unconfirmedGuest() && !guest.armed() && !guest.accepting());
+            assert(!guest.blockSpawner() && !guest.rescueActive() && !guest.ready());
+        }
+        auto host=make(folder/"delayed-host",0,42,"Host",1234);
+        host.current=guest.current;
+        assert(host.edit(Spawner,1));flush(host);
+        host.online[4]=902;host.fromGuest(4,902,hello);flush(host);
+        Message response;assert(host.forGuest(4,response));
+        assert(!strcmp(response.key,"MM.armed") && response.count<response.total);
+        auto unsolicited=make({},4,902,"Guest",733);
+        unsolicited.fromHost(response);
+        assert(unsolicited.unconfirmedGuest() && !unsolicited.armed() && !unsolicited.epoch);
+        auto bad=response;bad.nonce++;guest.fromHost(bad);
+        bad=response;bad.user++;guest.fromHost(bad);
+        bad=response;bad.key[0]=0;guest.fromHost(bad);
+        assert(guest.unconfirmedGuest() && !guest.blockSpawner() && !guest.failure);
+        guest.fromHost(response);
+        assert(guest.armed() && !guest.ready() && guest.blockSpawner());
+        while(host.forGuest(4,response))guest.fromHost(response);
+        assert(guest.armed() && guest.ready() && guest.blockSpawner());
+        guest.current+=60000;
+        assert(!guest.ready() && guest.armed() && guest.blockSpawner());
+        hi(host,guest,4,902);assert(guest.armed() && guest.ready());
+        auto nextJoin=make({},4,902,"Guest",734);
+        assert(nextJoin.forHost(hello) && hello.nonce==734);
+        nextJoin.fromHost(response);
+        assert(nextJoin.unconfirmedGuest() && !nextJoin.armed() && !nextJoin.blockSpawner());
+        puts("PASS slot 4, 100 silent requests, stale and unknown replies, delayed host, replay, link loss and rejoin.");
+    }
+    {
+        auto profile=folder/"player",saves=folder/"saves";
+        std::filesystem::create_directories(profile);
+        std::filesystem::create_directories(saves);
+        auto pointer=profile/"DirtTownMoneyMatters-42.last";
+        auto runNormal=[&](Path side){
+            Session h;h.begin(true,42,111,"Host",0,side,{},profile);
+            flush(h);
+            assert(h.ordinary && h.ready() && !h.armed() && !h.failure && !h.edit(SystemMode,1));
+            Session guest;guest.begin(false,51,112,"Guest",1,{});
+            hi(h,guest,1,51);
+            assert(!guest.armed() && !guest.blockSpawner() && guest.ready());
+            h.identify(51,"Updated name");flush(h);hi(h,guest,1,51);
+            assert(!h.io && !h.failure && !guest.armed());
+            assert(!std::filesystem::exists(pointer));
+        };
+        auto side=saves/"player-test.112.save.DirtTownMoneyMatters";
+        auto original=saves/"player-test.112.save";
+        std::ofstream(original)<<"regular map";
+        runNormal(side);runNormal(side);
+        assert(!std::filesystem::exists(side));
+        // Reproduce cleanup of an old, inactive sidecar and its pointer.
+        Session legacy;legacy.begin(true,42,113,"Host",0,side,{},profile,MapOpen::CreateLegacy);
+        flush(legacy);assert(!legacy.armed() && std::filesystem::exists(pointer));
+        std::filesystem::remove(pointer);
+        auto bytes=[](const Path& f){std::ifstream in(f,std::ios::binary);return string(std::istreambuf_iterator<char>(in),{});};
+        auto old=bytes(side);assert(!old.empty());
+        runNormal(side);assert(bytes(side)==old);
+        std::filesystem::remove(side);
+        runNormal(side);
+        auto other=saves/"workshop-3855973040.save.DirtTownMoneyMatters";
+        runNormal(other);
+        assert(!std::filesystem::exists(side) && !std::filesystem::exists(other) && bytes(original)=="regular map");
+        puts("PASS normal games, name updates and guest joins create no files. Archived ledgers and .last stay absent.");
+    }
     {
         auto file=folder/"arming";
         auto h=make(file,0,42,"Tim",1300,false);
@@ -438,7 +562,7 @@ int main(){
         Session test;
         test.items.emplace("bucket",Item{"bucket","Bucket",0,Category::Attachments});
         test.items.emplace("big_loader",Item{"big_loader","Loader",0,Category::Vehicles,false,true});
-        test.begin(true,88,604,"Tim",0,file,inputs);flush(test);assert(test.edit(SystemMode,1));flush(test);
+        test.begin(true,88,604,"Tim",0,file,inputs,{},MapOpen::CreateLegacy);flush(test);assert(test.edit(SystemMode,1));flush(test);
         assert(test.ready() && test.book->prices.at("big_loader")==v.price && test.book->prices.size()==1);
         assert(!test.restoreGame("big_loader"));
         assert(test.edit(Price,0,0,"big_loader") && test.edit(Price,12345,0,"bucket"));flush(test);
@@ -456,7 +580,7 @@ int main(){
         autoRow.money=180000000; // 0.1.12 automatic price at the previous cap
         autoRow.seal(1);assert(Job::launch(original,autoRow)->good);
         auto reload=[&](Id token){
-            Session t;t.items=test.items;t.begin(true,88,token,"Tim",0,original,inputs);flush(t);assert(t.ready());return t;
+            Session t;t.items=test.items;t.begin(true,88,token,"Tim",0,original,inputs,{},MapOpen::CreateLegacy);flush(t);assert(t.ready());return t;
         };
         auto owner=reload(610);
         auto &item=owner.items.at("big_loader");
@@ -635,7 +759,7 @@ int main(){
             Session s;
             s.items.emplace("loader",Item{"loader","Loader",110000,Category::Vehicles});
             s.profileSupported=true;
-            s.begin(true,host,nonce,"Alice",0,folder/(key+".save.DirtTownMoneyMatters"),{},folder);
+            s.begin(true,host,nonce,"Alice",0,folder/(key+".save.DirtTownMoneyMatters"),{},folder,MapOpen::CreateLegacy);
             flush(s);assert(s.ready() && s.book->mapHost==host);
             if(!s.armed()){assert(s.edit(SystemMode,1));flush(s);}
             return s;
@@ -828,7 +952,7 @@ int main(){
     }
     Session h=make(a,0,88,"Tim",3321),c=make({},1,99,"Joe",123);
     assert(h.ready() && h.book->people.size()==1);
-    assert(!h.blockSpawner() && c.blockSpawner());
+    assert(!h.blockSpawner() && c.unconfirmedGuest() && !c.blockSpawner());
     assert(!h.edit(Default,200000));assert(h.edit(Start,200000,88));flush(h);
     hi(h,c,1,99);
     assert(!c.blockSpawner() && !c.edit(Spawner,1));
@@ -922,7 +1046,7 @@ int main(){
     for(int i=0;i<155;i++){single.buy("pipe",1234);flush(single);}
     auto late=make({},4,301,"Sam",991);hi(single,late,4,301);
     assert(late.book->history.size()==155 && late.book->balance(88)==openingFunds-155*1234);
-    Message m;m.type=State;m.epoch=single.epoch;m.nonce=late.nonce;m.user=301;
+    Message m;m.type=State;m.epoch=single.epoch;m.nonce=late.nonce;m.user=301;put(m.key,"MM.armed");
     assert(!m.valid(0));m.count=4;assert(!m.valid(sizeof m));
     m.count=1;m.total=1;m.rows[0]=late.book->journal[0];m.rows[0].money++;late.fromHost(m);assert(late.failure);
     std::filesystem::remove_all(folder);

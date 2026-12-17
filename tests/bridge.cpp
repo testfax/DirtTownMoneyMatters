@@ -126,6 +126,7 @@ int drop(Ptr world,int slot,Ptr key,Ptr,int){
     assert(!check(world,slot,key));assert(keyOf(key)=="pipe");deliveries++;return 3;
 }
 int buttonCalls=0;
+static ImRect moneyButton;
 uint64_t measureButton(int role,const char* label,float size){
     assert(role==7 && size==0);
     auto v=ImGui::CalcTextSize(label);uint64_t bits;memcpy(&bits,&v,sizeof bits);return bits;
@@ -134,17 +135,30 @@ bool gameButton(const char* label,int palette,bool primary,float pad,const char*
     assert(palette==int(primary) && !shortcut && pad>=0 && extra==0);
     auto h=ImGui::GetFontSize();
     ++buttonCalls;
-    return ImGui::InvisibleButton(label,{ImGui::CalcTextSize(label).x+h*pad,h*1.45f});
+    bool pressed=ImGui::InvisibleButton(label,{ImGui::CalcTextSize(label).x+h*pad,h*1.45f});
+    if(!strcmp(label,"Money Matters"))moneyButton=ImGui::GetCurrentContext()->LastItemData.Rect;
+    return pressed;
 }
 static int profileWrites=0;
 static double profileValue=0;
 static Ptr expectedSet=0;
+static string worldClasses;
+static string savedProfile(){
+    std::ifstream in(temp/"owned.toml",std::ios::binary);
+    assert(in);
+    return string(std::istreambuf_iterator<char>(in),{});
+}
 Ptr mockProfile(){
     static string root;root=temp.string();
     static Str s{};s={root.data(),root.size(),{}};return Ptr(&s);
 }
 void saveProfile(Ptr owned,double value){
     assert(owned==expectedSet);profileValue=value;++profileWrites;
+    // Model both parts of the native write. Restoring the cash alone
+    // cannot pass if the live world gained or lost an equipment class.
+    std::ofstream out(temp/"owned.toml",std::ios::binary);
+    out<<"classes = ["<<worldClasses<<"]\ncredits = "<<value<<"\n";
+    assert(out.good());
 }
 double readProfile(){return profileValue;}
 static int orders=0,resets=0,targetIndex=0,stockDialogs=0;
@@ -214,7 +228,14 @@ static void fixtureReturn(Ptr w,size_t i){
     assert(read<Ptr>(slot) && returned.insert(i).second);
     Ptr empty=0;memcpy((void*)slot,&empty,sizeof empty);
 }
+static int kicks=0;
+static Ptr expectedNet=0,expectedWorld=0;
+static bool fixtureKick(Ptr network,Ptr world,int player,bool ban){
+    assert(network==expectedNet && world==expectedWorld && player==1 && !ban && role==0);
+    ++kicks;return true;
+}
 uintptr_t fixtureCode(U n){
+    if(n && n==layout.kickPlayer)return Ptr(fixtureKick);
     if(n && n==layout.fleet.model)return Ptr(fixtureType);
     if(n && n==layout.fleet.head)return Ptr(fixtureHead);
     if(n && n==layout.fleet.check)return Ptr(fixtureCheck);
@@ -276,6 +297,11 @@ static int render(Ptr,Ptr w,Ptr,unsigned){
         const unsigned count=late?4:3;
         assert(offers!=cat() && rows.end-rows.start==count*sizeof(NativeOffer));
         assert(shopOffers()==offers);
+        if(keyOf(Ptr(entries+2))=="hauler"){
+            assert(keyOf(rows.start+sizeof(NativeOffer)*2)=="hauler");
+            assert(read<NativeOffer>(rows.start+sizeof(NativeOffer)*2).cost==12789.5f);
+            assert(classify<0>("hauler",6)==1 && classify<1>("hauler",6)==1);
+        }
         for(unsigned i=0;i<count;i++){
             auto row=read<NativeOffer>(rows.start+i*sizeof(NativeOffer));
             assert(keyOf(rows.start+i*sizeof(NativeOffer))==keyOf(Ptr(entries+i)));
@@ -371,6 +397,10 @@ int attach(const char* m,U at,U target,void* fn,void** prev){
         *prev=(void*)+[](Ptr out,Ptr){return out;};
     }
     if(at==menu::binding.call.at)assert(fn==(void*)menu::registerPage);
+    if(at==menu::binding.footer.at){
+        assert(fn==(void*)menu::finishButtons);
+        *prev=(void*)+[](ImDrawListSplitter* split,ImDrawList* list,int n){split->SetCurrentChannel(list,n);};
+    }
     if(at==menu::binding.ticket[0].at){
         assert(fn==(void*)menu::drawTicket<0>);*prev=(void*)ticketStub<0>;
     }
@@ -563,7 +593,7 @@ static void registerFixture(Ptr w,Image& image){
         menu::drawTicket<1>(77,9,0xdead1234cafef00dULL,2.75f,false);
         menu::drawTicket<0>(77,9,0xdead1234cafef00dULL,2.75f,true);
         menu::drawArrow(71,15,29,3.25f,96,101,0x12345678);
-        const unsigned visible=!(menu::desk.enabled && menu::ticketReady);
+        const unsigned visible=!(menu::visible && menu::desk.enabled && menu::ticketReady);
         assert(tickets[0]==front+visible && tickets[1]==back+visible && arrows==line+visible);
         memset((void*)out,0,64);return out;
     };
@@ -599,6 +629,10 @@ static void registerFixture(Ptr w,Image& image){
     for(int n=0;n<60;++n)tick(w);
     assert(sessions==beforeSessions && !ensure(w) && !rt.site);
     rowCalls=enablePresses=0;
+    ImRect launcher;
+    int extraButtons=0;
+    float firstWidth=117;
+    bool crowded=false;
     auto frame=[&](bool registerPage=true){
         nowMs+=20;
         ImGui::NewFrame();
@@ -624,11 +658,14 @@ static void registerFixture(Ptr w,Image& image){
             ImGui::Selectable("New site");ImGui::EndChild();
             auto id=gui->LastItemData.ID;
             auto cursor=parent->DC.CursorPos;
+            bool shown=menu::visible;
+            bool missed=menu::lastFrame+1==gui->FrameCount && menu::launcherFrame!=menu::lastFrame;
             bool configuring=menu::view.admin || menu::view.rules || menu::view.ruleWarning;
             if(gui->FrameCount%2)ImGui::PushClipRect({1926,180},{2438,990},true);
             assert(menu::registerPage(Ptr(out),Ptr(&ids),Ptr(&rows))==Ptr(out));
             if(gui->FrameCount%2)ImGui::PopClipRect();
-            if(!configuring){
+            if(!shown && menu::footerReady && !missed)assert(parent->DC.ChildWindows.Size==2);
+            if(!configuring && shown){
                 assert(gui->CurrentWindow==parent && parent->DC.ChildWindows.Size==3);
                 auto child=parent->DC.ChildWindows.back();
                 assert(child->ParentWindow==parent && child->Active && !child->Hidden);
@@ -644,6 +681,36 @@ static void registerFixture(Ptr w,Image& image){
             assert(menu::registerPage(Ptr(again),Ptr(&ids),Ptr(&rows))==Ptr(again));
             assert(!read<U>(Ptr(again)) && menu::pending==pending && before==rowCalls);
         }else ImGui::TextUnformatted("Settings");
+        // The native paper is sized from the last button after switching
+        // back to layer zero. Vary the preceding labels and button count.
+        auto list=parent->DrawList;
+        list->ChannelsSplit(2);list->ChannelsSetCurrent(1);
+        ImGui::SetCursorScreenPos({firstWidth,io.DisplaySize.y-60});
+        const auto em=ImGui::GetFontSize();
+        gameButton("Settings",0,false,1.1f,nullptr,0);
+        ImGui::SameLine(0,.5f*em);gameButton("Mods",0,false,1.1f,nullptr,0);
+        ImGui::SameLine(0,.5f*em);gameButton("Quit",0,false,1.1f,nullptr,0);
+        for(int index=0;index<extraButtons;++index){
+            ImGui::SameLine(0,.5f*em);ImGui::PushID(index);
+            gameButton("New option",0,false,1.1f,nullptr,0);ImGui::PopID();
+        }
+        auto last=gui->LastItemData;
+        int countBefore=buttonCalls;
+        menu::finishButtons(&list->_Splitter,list,0);
+        assert(list->_Splitter._Current==0);
+        if(registerPage && menu::footerReady){
+            assert(buttonCalls==countBefore+1);
+            launcher=moneyButton;
+            assert(launcher.Min.x>=0 && launcher.Max.x<=io.DisplaySize.x);
+            if(crowded){
+                assert(launcher.Max.y<last.Rect.Min.y && gui->LastItemData.ID==last.ID);
+            }else{
+                assert(gui->LastItemData.ID==parent->GetID("Money Matters"));
+                assert(launcher.Min.x>last.Rect.Max.x && launcher.Min.y==last.Rect.Min.y);
+                assert(ImGui::GetItemRectMax().x==launcher.Max.x);
+            }
+        }else assert(buttonCalls==countBefore && gui->LastItemData.ID==last.ID);
+        list->ChannelsMerge();
         ImGui::End();ImGui::Render();
         int count=0;
         for(auto list:ImGui::GetDrawData()->CmdLists)count+=int(list==paper);
@@ -658,7 +725,34 @@ static void registerFixture(Ptr w,Image& image){
         io.AddMouseButtonEvent(0,true);frame();
         io.AddMouseButtonEvent(0,false);frame();
     };
-    frame();frame();assert(!desk.enabled && desk.plan.number && rowCalls && enableId);
+    auto openClipboard=[&](){
+        io.AddMousePosEvent(launcher.GetCenter().x,launcher.GetCenter().y);
+        frame();frame();io.AddMouseButtonEvent(0,true);frame();
+        io.AddMouseButtonEvent(0,false);frame();frame();assert(menu::visible);
+    };
+    frame();frame();assert(!menu::visible && !desk.enabled && desk.plan.number && !rowCalls);
+    auto initialX=launcher.Min.x;
+    extraButtons=3;frame();assert(launcher.Min.x>initialX);
+    firstWidth+=80;frame();assert(launcher.Min.x>initialX+80);
+    openClipboard();
+    assert(!desk.enabled && rowCalls && enableId);
+    auto draftBeforeClose=desk.plan.number;
+    click(655,67);frame();assert(!menu::visible && !desk.enabled);
+    extraButtons=0;firstWidth=117;frame();assert(launcher.Min.x==initialX);
+    crowded=true;firstWidth+=io.DisplaySize.x-350-launcher.Min.x;
+    frame();openClipboard();assert(!desk.enabled);
+    click(655,67);assert(!menu::visible);
+    crowded=false;firstWidth=117;
+    menu::footerReady=false;frame();frame();
+    click(91,24);frame();assert(menu::visible && !desk.enabled);
+    click(655,67);assert(!menu::visible);
+    frame();menu::footerReady=true;
+    frame();frame(); // the normal row resumes once verified
+    assert(!menu::visible);
+    openClipboard();assert(!desk.enabled && desk.plan.number==draftBeforeClose);
+    openClipboard();assert(!desk.enabled && desk.plan.number==draftBeforeClose);
+    puts("PASS hidden disabled startup, native Money Matters after new buttons, red X, reopen and repeat open.");
+
     const auto draft=desk.plan.number;
     point(42,115);
     auto toggleId=enableId;
@@ -738,6 +832,10 @@ static void registerFixture(Ptr w,Image& image){
     frame();
     assert(gui->OpenPopupStack.empty() && desk.picks.at("sites/two").empty());
     click(605,410);assert(desk.plan.jobs.size()==1);
+    click(655,67);frame();assert(!menu::visible && desk.enabled && !menu::hideTicket());
+    auto present=tickets[0];frame();assert(tickets[0]>present);
+    openClipboard();
+    assert(desk.enabled && menu::hideTicket() && desk.plan.jobs.size()==1 && desk.plan.number==draft);
     point(640,410);io.AddMouseButtonEvent(0,true);frame();
     point(480,409);io.AddMouseButtonEvent(0,false);frame();assert(desk.plan.jobs.size()==1);
     click(640,410);assert(desk.plan.jobs.empty());
@@ -888,8 +986,18 @@ static void registerFixture(Ptr w,Image& image){
     assert(path!=files[1] && menu::loadingCopy);
     store(w+menu::binding.siteField,Str{current.data(),current.size(),{}});
     store(w+layout.steam,Id(1));
+    expectedSet=w+layout.owners;
+    worldClasses=R"("hauler", "truck", "other_mod")";
+    saveProfile(expectedSet,120.5);
+    auto ordinaryShop=savedProfile();
+    int priorWrites=profileWrites;
+    worldClasses=R"("truck", "contract_only")";
     assert(start(0,0x5510,1920,1080));
+    moneySave<0>(expectedSet,20400.);
+    assert(profileWrites==priorWrites && savedProfile()==ordinaryShop);
     assert(ensure(w) && rt.g.headerBytes && rt.g.path==desk.editor.path);
+    moneySave<0>(expectedSet,20400.);
+    assert(profileWrites==priorWrites && savedProfile()==ordinaryShop);
     assert(rt.playing && !menu::pending && sessions==beforeSessions+1);
     for(int j=0;j<10;j++)rt.g.advance(deliver);
     assert(rt.g.ready() && rt.g.book->stage==1 && rt.g.book->disableSpawner);
@@ -911,7 +1019,7 @@ static void registerFixture(Ptr w,Image& image){
     assert(rt.wallet.active && rt.wallet.ordinary==120.5 && read<double>(w+layout.credits)==hostCash);
     expectedSet=w+layout.owners;
     moneySave<0>(expectedSet,hostCash);
-    assert(profileValue==120.5 && read<double>(w+layout.credits)==hostCash);
+    assert(profileWrites==priorWrites && savedProfile()==ordinaryShop && read<double>(w+layout.credits)==hostCash);
     store(w+layout.credits,10.00);tick(w);
     assert(read<double>(w+layout.credits)==hostCash);
     store(w+layout.jobIncome,income);store(w+layout.salesIncome,sale);
@@ -932,7 +1040,10 @@ static void registerFixture(Ptr w,Image& image){
     assert(rt.g.book->complete());
     moneySave<1>(expectedSet,read<double>(w+layout.credits));
     assert(read<double>(w+layout.credits)==120.5 && profileValue==120.5 && !rt.wallet.active);
-    puts("PASS host wallet follows the ledger across earnings and saves, original balance restored on exit.");
+    moneySave<0>(expectedSet,999.);
+    assert(profileWrites==priorWrites && savedProfile()==ordinaryShop && normalShop());
+    assert(lookup<1>(expectedSet,"hauler",6)==expectedSet+24);
+    puts("PASS host keeps pre-contract hauler, modded unlocks and cash through launch, autosaves and exit.");
     // Simulate the last Windows write still outstanding when returning
     // to the register. The backdrop must leave it alone, even before draw.
     vector<uint8_t> backdrop(0x40000);
@@ -1069,8 +1180,9 @@ static bool checkBuild(const char* filename){
     bool full=pages && saves && wallet && l.taskStates;
     std::cout<<filename<<" | Shop rows "<<l.registryStride<<", roster "<<l.playerSlots<<", task rows "<<l.definitionStride<<"/"<<l.stateStride
              <<", ImGui "<<ui<<", register "<<pages<<", private paths "<<saves<<", wallet "<<wallet
-             <<", task decoder "<<bool(m.decodeSave)<<", native rows "<<bool(m.rowHit)<<", menu art "<<bool(m.logo.at)
-             <<", site equipment "<<bool(l.fleet)<<", rescue actions "<<rescue<<", drive inputs "<<l.inputStride<<"\n";
+             <<", task decoder "<<bool(m.decodeSave)<<", native rows "<<bool(m.rowHit)<<", menu art "<<bool(m.logo.at)<<", footer "<<bool(m.footer.at)
+             <<", site equipment "<<bool(l.fleet)<<", rescue actions "<<rescue<<", drive inputs "<<l.inputStride
+             <<", chassis "<<l.baseCount<<", network send "<<l.sendSlot<<", host kick "<<bool(l.kickPlayer)<<"\n";
     std::cout<<(full?"PASS":"INCOMPLETE")<<" static launch checks. Optional signals use 1 for present and 0 for unavailable.\n";
     return full;
 }
@@ -1095,11 +1207,65 @@ static void drift(const Image& original,const Layout& clean){
     for(;section<sections+im.read<uint16_t>(header+6)*40;section+=40)
         if(im.u32(section+12)==im.pdata.begin)break;
     assert(section<sections+im.read<uint16_t>(header+6)*40);
-    memcpy(bytes.data()+section,".unwind",8);
+    for(unsigned i=0;i<im.read<uint16_t>(header+6);++i)
+        memset(bytes.data()+sections+i*40,0,8);
     auto len=im.u32(header+164);
     u32(header+164,len-1);assert(!initImage());
     u32(header+164,len);assert(initImage());
     assert(!im.find({im.size-1,im.size+1},"90"));
+    assert(im.text.begin==original.text.begin && im.rodata.begin==original.rodata.begin);
+    // Simulate a larger button stack frame and reordered temporary slots.
+    auto measure=find(im.function(clean.button),"488b8424........48894424..|e8........48894424..4883bc24........00");
+    auto arg=find(im.function(clean.button),"4889cb4189d744888424|........c4c1797edd");
+    for(auto j:{clean.button+15,measure+14,arg})u32(j,im.u32(j)+16);
+    auto shop=find(im.function(clean.buy.to),"4c8b6b084889c5488b0348894424..|e8........488b4424..4c8b7424..");
+    for(auto j:{shop-1,shop+9,shop+14})bytes[j]+=8;
+    auto reader=clean.readCredits;
+    bytes[reader+9]+=8;bytes[reader+19]+=8;
+    // New native menu controls ahead of the channel switch must not
+    // affect discovery. Damaged boundaries must select the tab fallback.
+    assert(before.footer.at);
+    auto switchAt=before.footer.at;
+    auto boundary=bytes[switchAt-7];bytes[switchAt-7]=0x90;
+    assert(!before.buttonStrip(im,clean).at);bytes[switchAt-7]=boundary;
+    auto extraControl=switchAt-20;
+    bytes[extraControl]=0xe8;u32(extraControl+1,clean.button-extraControl-5);
+    assert(before.buttonStrip(im,clean).at==switchAt);
+    // Shift a connection interface. A single moved witness is unsafe.
+    auto reply=find(im.function(clean.rx[0].to),"498b0e4c8b8424........31d2448b8c24........488b014529c1ff50|..");
+    auto packet=find(im.text,"488b0b4c8b4424..31d2448b4c24..488b014529c1ff50|..");
+    auto network=im.function(clean.pump[0].to);
+    auto status=find(network,"488b0b488b01ff50|..89c584c0");
+    auto receive=find(network,"488b0b488d9424........488b01ff50|..84c0");
+    bytes[reply]+=8;
+    Layout unsafe;assert(!unsafe.resolve(im) && !strcmp(unsafe.area,"network transport"));
+    bytes[packet]+=8;bytes[status]+=8;bytes[receive]+=8;
+    // Insert a virtual method before the pose readers. Move every supported
+    // model and the game's own dispatchers in the disposable image.
+    auto slots=Layout::vehicleMethods(im);assert(slots);
+    for(size_t k=0;k<clean.baseCount;++k){
+        auto start=bytes.data()+clean.bases[k].table+slots.position;
+        memmove(start+8,start,slots.pose-slots.position+8);
+        memset(start,0,8);
+    }
+    for(U j=im.pdata.begin;j<im.pdata.end;j+=12){
+        auto a=im.u32(j);
+        if(im.at(im.text,a,"4883ec..4889c8488b0a4c8b81........488d0d........4939c874..488d0d........4939c8"))
+            u32(a+13,im.u32(a+13)+8);
+    }
+    auto shifted=Layout::vehicleMethods(im);
+    assert(shifted && shifted.facing==slots.facing+8 && shifted.position==slots.position+8 && shifted.pose==slots.pose+8);
+    auto flood=find(im.text,"80ba........0075..80ba........007e..c5f857c0c5f82f82........72..488d15........");
+    auto diag=find(im.text,"0fb686........c5fa5ac0c5ca5a8e........84c075..80be........007e..c5e857d2c5f82f96........410f93c1");
+    u32(flood+26,clean.engineWarm+8);u32(diag+40,clean.engineWarm+8);
+    auto driver=find(im.function(flood),"4989ca83b9........|..75..8b81........85c078..488b89........498b92........4829ca");
+    auto machine=find(im.function(diag),"4183bf........|..0f85........41399f........0f94c0");
+    bytes[driver]=bytes[machine]=5;
+    Layout updated;
+    assert(updated.resolve(im) && updated.sendSlot==clean.sendSlot+8 && updated.baseCount==clean.baseCount &&
+           updated.engineWarm==clean.engineWarm+8 && updated.vehicleKind==5 && updated.button==clean.button &&
+           updated.readCredits==clean.readCredits && updated.registry==clean.registry);
+    puts("PASS renamed sections, shifted native buttons and profile stack, extra footer action, changed network methods, chassis slots, control kind and flood telemetry.");
     // Alternate board spill and register argument ordering.
     bytes[clean.board.at-10]^=8;
     std::rotate(bytes.begin()+before.call.at-14,bytes.begin()+before.call.at-11,bytes.begin()+before.call.at-8);
@@ -1238,7 +1404,7 @@ void run(const char* filename,bool chain){
         store(Ptr(bytes.data()+sharedSite+1),int32_t(bytes.size()+65536-sharedSite-5));
     }
     bind();assert(!running && !hooks);
-    fake.loader_version=chain?"4.0.5":"4.0.1";bind();assert(running && recoveryActions && hooks==38 && walletReady && menu::pathsReady && menu::enabled && menu::ticketReady && pollDialog && seen.count(layout.respawnDialog.at) && seen.count(0x8eb689)==0);
+    fake.loader_version=chain?"4.0.5":"4.0.1";bind();assert(running && recoveryActions && hooks==39 && menu::footerReady && walletReady && menu::pathsReady && menu::enabled && menu::ticketReady && pollDialog && seen.count(layout.respawnDialog.at) && seen.count(0x8eb689)==0);
     auto& menuBinding=menu::binding;
     assert(menuBinding.logo.at && menuBinding.logo.to && seen.count(menuBinding.logo.at));
     printf("Menu renderer source %x. Shop texture lookup %x.\n",menuBinding.logo.at,layout.texture);
@@ -1270,6 +1436,8 @@ void run(const char* filename,bool chain){
     store(p,Ptr(&conn));store(p+8,int(1));
     assert(!mouse);
     registerFixture(w,image);
+    auto pointer=temp/"DirtTownMoneyMatters-42.last";
+    std::filesystem::remove(pointer);
     assert(start(0,0x5510,1920,1080));
     loading=true;picturesSeen.clear();
     next(w,"F2",0);next(w,"",0);
@@ -1318,6 +1486,9 @@ void run(const char* filename,bool chain){
         Str loader{"loader",6,{}};auto key=Ptr(&loader);
         auto nativeCatalogBefore=catalogData;
         auto oldDesc=entries[0].label;
+        auto previousOffer=entries[2];
+        assert(stock.count("hauler"));
+        entries[2]={{"hauler",6,{}},{"Articulated hauler",18,{}},12789.5f,0};
         entries[0].label={"Native description",18,{}};
         catalogData.end=catalogData.cap=Ptr(entries+4); // priced but unregistered
         assert(board(0x5510,w,0,1)==98 && !rt.atBoard && rt.shown.empty() && !nativeFrame);
@@ -1326,6 +1497,7 @@ void run(const char* filename,bool chain){
         registry.push_back({"orphan_id","Late native item",0,2,{}});
         assert(board(0x5510,w,0,1)==98 && !nativeFrame);
         registry.pop_back();
+        entries[2]=previousOffer;
         entries[0].label=oldDesc;
         catalogData=nativeCatalogBefore;
         assert(buy(w,key) && normalBuys==prior+1 && !rt.g.sent && !check(w,1,key));
@@ -1334,6 +1506,12 @@ void run(const char* filename,bool chain){
         assert(rt.g.book->balance(rt.g.self)==funds && read<double>(w+layout.credits)==cash);
     };
     stockRun();
+    assert(!rt.wallet.privateShop && savedProfile().find("hauler")!=string::npos);
+    worldClasses=R"("hauler", "truck", "other_mod", "normal_unlock")";
+    int ordinaryWrites=profileWrites;
+    moneySave<0>(w+layout.owners,314.25);
+    assert(profileWrites==ordinaryWrites+1 && profileValue==314.25 && savedProfile().find("normal_unlock")!=string::npos);
+    puts("PASS next ordinary world accepts new unlocks and retains native hauler offer, price and category.");
     auto clickEnable=[&](){
         auto window=ImGui::FindWindowByName("DirtTownMoneyMatters##dmm");
         ImGui::NewFrame();
@@ -1349,6 +1527,15 @@ void run(const char* filename,bool chain){
     };
     clickEnable();assert(!rt.g.armed() && rt.view.admin && !rt.g.configurable());
     assert(!rt.g.edit(FundingMultiplier,20));
+    assert(rt.g.ordinary && !rt.g.edit(SystemMode,1));
+    assert(!std::filesystem::exists(rt.g.path) && !std::filesystem::exists(pointer));
+    puts("PASS native SHOP, F2, late mod pricing and ordinary gameplay leave sidecar and .last absent.");
+    // The rest of this scenario models a pre-contract ledger made by an
+    // earlier release. Normal gameplay no longer creates this fixture.
+    rt.g.automatic.clear();
+    rt.g.io=Job::launch(rt.g.path,{},pricingInputs(rt.g),SIZE_MAX,rt.g.self,temp,0,0,MapOpen::CreateLegacy);
+    tick(w);tick(w);tick(w);
+    assert(!rt.g.ordinary && rt.g.ready() && std::filesystem::exists(rt.g.path));
     assert(rt.g.edit(SystemMode,1));tick(w);tick(w);
     next(w,"F2");next(w,"");assert(!mouse && !rt.view.admin);
     for(int i=0;i<6;i++)tick(w);
@@ -1549,14 +1736,18 @@ void run(const char* filename,bool chain){
         rt.g.profileSupported=true;rt.wallet={};
         const double ordinary=7859.8125;
         store(w+layout.credits,ordinary);
+        worldClasses=R"("hauler", "dozer", "guest_mod")";
+        saveProfile(expectedSet,ordinary);
+        auto priorShop=savedProfile();
+        worldClasses=R"("loader", "guest_contract_item")";
         int previous=profileWrites;
         accountUpdates(w);accountUpdates(w);
         assert(profileWrites==previous && read<double>(w+layout.credits)==want);
         moneySave<0>(expectedSet,want);
-        assert(profileWrites==previous+1 && profileValue==ordinary && read<double>(w+layout.credits)==want);
+        assert(profileWrites==previous && savedProfile()==priorShop && read<double>(w+layout.credits)==want);
         moneySave<1>(expectedSet,want);
-        assert(read<double>(w+layout.credits)==ordinary && profileValue==ordinary);
-        printf("PASS guest ID 63 displays %.2f, ordinary credits preserved through autosave and exit.\n",want);
+        assert(read<double>(w+layout.credits)==ordinary && profileWrites==previous && savedProfile()==priorShop);
+        printf("PASS guest ID 63 displays %.2f, ordinary credits and unlocks preserved through autosave and exit.\n",want);
         std::swap(rt.g,remote);role=0;store(w+layout.local,0);store(w+layout.netHost,uint8_t(1));
         rt.wallet=hostWallet;store(w+layout.credits,beforeHost);accountUpdates(w);
     };
@@ -1583,7 +1774,9 @@ void run(const char* filename,bool chain){
     assert(rt.g.edit(SystemMode,0));tick(w);tick(w);resync();
     assert(!remote.armed() && !rt.g.armed() && !remote.blockSpawner() && !rt.g.blockSpawner());
     assert(!rt.wallet.active && read<double>(w+layout.credits)==120.5);
-    moneySave<0>(w+layout.owners,314.25);assert(profileValue==314.25);
+    // Turning off a legacy ledger cannot make its mixed ownership set safe to save.
+    auto beforeDisable=profileWrites;
+    moneySave<0>(w+layout.owners,314.25);assert(profileWrites==beforeDisable);
     stockRun();
     int writesBefore=profileWrites;store(w+layout.jobIncome,117.25);
     for(int i=0;i<5;i++)tick(w);
@@ -1596,11 +1789,23 @@ void run(const char* filename,bool chain){
     assert(!check(w,1,Ptr(&paver)) && check(w,0,Ptr(&paver)));
     printf("PASS: host Enable checkbox, stock catalog orphan and missing registry safety, native purchase, ownership, F10, guest off receipt, restored mod balances and rules.\n");
     assert(start(0,0x5510,1920,1080));role=1;store(w+layout.local,1);store(w+layout.netHost,uint8_t(0));
-    next(w,"F2",0);assert(!rt.g.host && !rt.view.admin && rt.view.rules && mouse);
+    next(w,"F2",1);assert(rt.g.unconfirmedGuest() && !rt.g.armed() && !rt.view.admin && rt.view.rules && mouse);
     rt.g=remote;next(w,"",0);assert(mouse && rt.view.rules && !rt.view.admin);
     assert(ImGui::FindWindowByName("Shop Rules##dtmm")->Active);
     next(w,"F2",0);assert(!rt.view.rules && !mouse);
     rt.g.book->disableSpawner=false;next(w,"",1);
+    // A guest may lose the session before the engine flushes the world.
+    // Exercise the real slot-change reset while the next catalog is unavailable.
+    assert(rt.wallet.privateShop && rt.g.local==1);
+    auto guestShop=savedProfile();
+    auto guestCash=rt.wallet.ordinary;
+    int guestWrites=profileWrites;
+    role=0;store(w+layout.local,0);store(w+layout.netHost,uint8_t(1));
+    loading=true;assert(!ensure(w));loading=false;
+    assert(rt.g.local==0 && rt.wallet.privateShop && read<double>(w+layout.credits)==guestCash);
+    moneySave<0>(expectedSet,0);moneySave<1>(expectedSet,0);
+    assert(profileWrites==guestWrites && savedProfile()==guestShop);
+    puts("PASS disconnected guest keeps the original shop through a slot change and late exit write.");
     assert(start(0,0x5510,1920,1080));role=0;store(w+layout.local,0);store(w+layout.netHost,uint8_t(1));
     for(int i=0;i<5;i++)tick(w);
     assert(rt.g.blockSpawner() && rt.g.ready() && rt.g.book->owns(63,"loader") && rt.g.book->history.size()==5);
@@ -1749,16 +1954,210 @@ void run(const char* filename,bool chain){
         for(auto field:{layout.drivingInputs,layout.machines,layout.simulators,layout.occupied,layout.spawnState,layout.spawnOwner,layout.spawnSteam})store(w+field,Vec{});
         printf("PASS: host and guest starting funds after purchase, occupied seat, two chassis types, timers and mouse release.\n");
     }
+    {
+        // Reuse the same world address across a solo contract, an ordinary
+        // session, an incomplete guest replay and an ordinary guest session.
+        int writes=profileWrites;
+        auto before=savedProfile();
+        assert(start(0,0x5510,1920,1080));
+        rt.site=w;rt.initialized=true;rt.g.host=true;rt.g.contractNumber=12345;
+        rt.g.failure=true;
+        moneySave<0>(expectedSet,0);moneySave<1>(expectedSet,0);
+        assert(profileWrites==writes && savedProfile()==before);
+        // No existing file must stay that way for first-time players.
+        std::filesystem::remove(temp/"owned.toml");
+        assert(start(0,0x5510,1920,1080));
+        rt.site=w;rt.initialized=true;rt.g.local=1;rt.g.advertisedMode=1;
+        rt.g.total=100;rt.g.book->enabled=false;
+        moneySave<0>(expectedSet,20400.0);
+        rt.g.advertisedMode=-1;rt.g.failure=true;
+        moneySave<1>(expectedSet,0);
+        assert(profileWrites==writes && !std::filesystem::exists(temp/"owned.toml"));
+        for(int slot:{0,1}){
+            assert(start(0,0x5510,1920,1080));
+            rt.site=w;rt.initialized=true;rt.g.host=!slot;rt.g.local=slot;
+            rt.g.loaded=true;rt.g.book->enabled=false;rt.g.advertisedMode=0;
+            worldClasses=R"("dozer", "hauler")";
+            moneySave<0>(expectedSet,84.5);
+            assert(profileWrites==writes+1 && savedProfile().find("hauler")!=string::npos);
+            worldClasses=R"("dozer", "hauler", "new_unlock")";
+            moneySave<1>(expectedSet,94.);
+            assert(profileWrites==writes+2 && profileValue==94. && savedProfile().find("new_unlock")!=string::npos);
+            writes+=2;
+        }
+        puts("PASS solo ledger failure, partial guest replay, no prior profile, normal host/guest autosave and exit.");
+    }
+    {
+        // A vanilla host never sends a State. Exercise the actual shop,
+        // network pump, spawner sheet, ownership and native save hooks.
+        assert(start(0,0x5510,1920,1080));
+        role=4;networkSession=true;
+        store(w+layout.local,4);store(w+layout.steam+4*8,Id(177));
+        store(w+layout.netActive,uint8_t(1));store(w+layout.netHost,uint8_t(0));
+        store(n+layout.host,uint8_t(0));store(p+8,int(0));
+        store(w+layout.credits,141950.);
+        int writes=profileWrites;
+        for(int elapsed:{0,100,5000,60000}){
+            nowMs+=elapsed;
+            assert(board(0x5510,w,0,1)==98 && !rt.atBoard);
+            msg=Message{};pump<0>(n,w);
+            if(elapsed!=100)assert(msg.type==Hello && msg.nonce==rt.g.nonce && !msg.key[0]);
+            next(w,"",1);
+            assert(rt.g.local==4 && rt.g.unconfirmedGuest() && !rt.g.armed() && !rt.g.ready());
+            assert(!rt.g.blockSpawner() && !rt.wallet.active && !rt.wallet.privateShop);
+            stockRun();
+            assert(read<double>(w+layout.credits)==141950.);
+        }
+        moneySave<0>(expectedSet,141950.);
+        assert(profileWrites==writes+1 && profileValue==141950. && savedProfile().find("hauler")!=string::npos);
+        puts("PASS slot 4 unanswered Hello, native offers including hauler, purchase, ownership, F10, credits and profile save.");
+        // A late affirmative reply must come from slot zero and match this
+        // join. Take the latest ordinary cash, even between frame callbacks.
+        Message answer;answer.type=State;answer.epoch=246;answer.nonce=msg.nonce;
+        answer.user=177;answer.count=answer.total=1;put(answer.key,"MM.armed");
+        Record& row=answer.rows[0];row.user=177;row.money=openingFunds;
+        put(row.key,"opening");put(row.name,"Guest");row.seal(1);
+        Vec packet{Ptr(&answer),Ptr(&answer)+answer.size(),Ptr(&answer)+answer.size()};
+        store(p+8,int(2));rx<0>(n,w,p,&packet);
+        assert(rt.g.unconfirmedGuest() && !rt.wallet.privateShop);
+        store(p+8,int(0));++answer.nonce;rx<0>(n,w,p,&packet);
+        assert(rt.g.unconfirmedGuest() && !rt.wallet.privateShop);
+        store(w+layout.credits,140000.);moneySave<0>(expectedSet,140000.);
+        auto nativeProfile=savedProfile();
+        --answer.nonce;rx<0>(n,w,p,&packet);
+        assert(rt.g.armed() && rt.g.ready() && rt.wallet.privateShop && rt.wallet.active);
+        assert(read<double>(w+layout.credits)==20400.);
+        moneySave<1>(expectedSet,20400.);
+        assert(savedProfile()==nativeProfile && read<double>(w+layout.credits)==140000.);
+        puts("PASS late slot-zero confirmation, wrong sender, stale join, pre-contract balance and profile restored.");
+        role=0;
+    }
+    {
+        // Use the actual receive and pump hooks in both directions. Only the
+        // renderer, Steam connection and final game Kick call are substitutes.
+        assert(layout.kickPlayer);
+        expectedNet=n;expectedWorld=w;kicks=0;
+        reset();networkSession=true;
+        auto side=[&](int local){
+            role=local;store(w+layout.local,local);
+            store(w+layout.netHost,uint8_t(!local));store(n+layout.host,uint8_t(!local));
+            store(w+layout.netActive,uint8_t(1));store(p+layout.peerSlot,1-local);
+            store(w+layout.steam,Id(42));store(w+layout.steam+8,Id(63));
+            nowMs+=100;
+        };
+        auto receiveOne=[&](Message m){
+            nowMs+=100;
+            Vec pkt{Ptr(&m),Ptr(&m)+m.size(),Ptr(&m)+m.size()};
+            rx<0>(n,w,p,&pkt);
+        };
+        side(1);
+        rt.site=w;rt.playing=rt.initialized=true;
+        rt.g.begin(false,63,1001,"Visiting operator",1,{});
+        rt.nextPersona=nowMs+300000;
+        // Test the current guest with a host one patch behind it.
+        auto cash=read<double>(w+layout.credits);
+        msg=Message{};pump<0>(n,w);auto hello=msg;
+        assert(hello.type==Hello && hello.version==rt.g.version && rt.g.askedHost);
+        Runtime other;std::swap(other,rt);side(0);
+        rt.site=w;rt.playing=rt.initialized=rt.multiplayerHost=true;
+        rt.g.host=rt.g.loaded=true;rt.g.self=42;rt.g.epoch=450;rt.g.book->enabled=true;
+        --rt.g.version.patch;
+        receiveOne(hello);
+        msg=Message{};pump<0>(n,w);auto notice=msg;
+        assert(notice.type==VersionNotice && notice.request && !notice.count && !kicks);
+        assert(rt.g.peers[1].noticeSent && !rt.g.online[1] && rt.g.todo.empty());
+        std::swap(other,rt);side(1);
+        auto& io=ImGui::GetIO();
+        store(p+layout.peerSlot,2);receiveOne(notice);assert(!rt.g.mismatch());
+        store(p+layout.peerSlot,0);receiveOne(notice);receiveOne(notice);
+        assert(rt.g.mismatch() && !rt.g.loaded && !rt.g.armed() && !rt.g.ready());
+        assert(rt.g.hostVersion==other.g.version && rt.g.version==buildVersion && !rt.g.versionAccepted);
+        next(w,"F2");next(w,"");next(w,"");
+        io.AddKeyEvent(ImGuiKey_Escape,true);next(w,"");
+        io.AddKeyEvent(ImGuiKey_Escape,false);next(w,"");
+        assert(mouse && rt.view.versionPopup && !rt.view.rules && !rt.g.versionAccepted);
+        assert(!normalShop() && rt.g.blockSpawner() && read<double>(w+layout.credits)==cash);
+        auto popup=ImGui::GetTopMostPopupModal();
+        assert(popup && !strcmp(popup->Name,ui::View::versionId));
+        nowMs+=30000;msg=Message{};pump<0>(n,w);
+        assert(!msg.nonce && !kicks && !rt.g.versionAccepted);
+        io.AddMousePosEvent(popup->Pos.x+popup->Size.x/2,popup->Pos.y+popup->Size.y-35*rt.view.s);
+        next(w,"");next(w,"");
+        io.AddMouseButtonEvent(0,true);next(w,"");assert(!rt.g.versionAccepted);
+        io.AddMouseButtonEvent(0,false);next(w,"");assert(rt.g.versionAccepted);
+        // The game can stay in this same world on its removal screen. Do
+        // not call reset() to make a stale Money Matters modal disappear.
+        assert(!rt.view.versionPopup && !mouse && !ImGui::GetTopMostPopupModal());
+        pump<1>(n,w);auto ack=msg;
+        assert(ack.type==VersionOK && ack.request==notice.request && ack.version==hello.version);
+        receiveOne(notice);next(w,"F2");next(w,"");
+        assert(!mouse && !rt.view.rules && !rt.view.versionPopup && !ImGui::GetTopMostPopupModal());
+        assert(rt.g.mismatch() && !rt.g.ready() && !normalShop() && rt.g.blockSpawner());
+        nowMs+=900;msg=Message{};pump<0>(n,w);
+        assert(msg.type==VersionOK && msg.request==ack.request && msg.nonce==ack.nonce);
+        // A delayed host response or disconnect does not require a second
+        // Money Matters click. Exercise a separate game button in this context.
+        ImVec2 target{};
+        auto removedFrame=[&](){
+            nowMs+=100;pressedKey="";
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({600,400});
+            ImGui::SetNextWindowSize({480,200});
+            ImGui::Begin("REMOVED FROM THE GAME",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            bool clicked=ImGui::Button("Back to menu",{220,40});
+            target=ImGui::GetItemRectMin();target.x+=100;target.y+=20;
+            ImGui::End();
+            callback(w);ImGui::Render();
+            assert(!mouse && !rt.view.versionPopup && !ImGui::GetTopMostPopupModal());
+            return clicked;
+        };
+        for(int i=0;i<12;++i)assert(!removedFrame());
+        io.AddMousePosEvent(target.x,target.y);assert(!removedFrame());assert(!removedFrame());
+        io.AddMouseButtonEvent(0,true);assert(!removedFrame());
+        io.AddMouseButtonEvent(0,false);assert(removedFrame());
+        assert(rt.wallet.privateShop && read<double>(w+layout.credits)==cash);
+        puts("PASS guest releases mouse on OK, retries ACK and allows Back to menu before world reset.");
+        reset();next(w,"");assert(!mouse && !ImGui::GetTopMostPopupModal());
+        std::swap(other,rt);side(0);pump<0>(n,w);assert(!kicks);
+        auto wrong=ack;wrong.nonce++;receiveOne(wrong);
+        wrong=ack;wrong.user=42;receiveOne(wrong);
+        wrong=ack;wrong.request++;receiveOne(wrong);
+        wrong=ack;wrong.epoch++;receiveOne(wrong);
+        wrong=ack;wrong.version=rt.g.version;receiveOne(wrong);
+        pump<0>(n,w);assert(!kicks && !rt.g.peers[1].acknowledged);
+        receiveOne(ack);assert(!kicks && rt.g.peers[1].acknowledged);
+        // Check each protection immediately before the native call.
+        store(w+layout.steam+8,Id(95));removeAcknowledged(n,w,1);
+        store(w+layout.steam+8,Id(63));store(p+layout.peerClosed,uint8_t(1));removeAcknowledged(n,w,1);
+        store(p+layout.peerClosed,uint8_t(0));store(p,Ptr(&vtable));removeAcknowledged(n,w,1);
+        store(p,Ptr(&conn));networkSession=false;removeAcknowledged(n,w,1);networkSession=true;
+        assert(!kicks);pump<1>(n,w);assert(kicks==1);
+        receiveOne(ack);pump<0>(n,w);assert(kicks==1);
+        hello.nonce++;receiveOne(hello);pump<0>(n,w);
+        assert(msg.type==VersionNotice && msg.request!=notice.request);
+        receiveOne(ack);pump<1>(n,w);assert(kicks==1 && !rt.g.peers[1].acknowledged);
+        puts("PASS version mismatch, real modal click, no timeout kick, slot and connection checks, one host kick without ban.");
+    }
     std::ifstream log(auditFile);
     string lines((std::istreambuf_iterator<char>(log)),{});
     for(auto term:{"PURCHASE revision=","SYNC_TX","SYNC_ACK","SYSTEM_TX","SYSTEM_ACK","F10 ACK","LOCAL_BALANCE_RESTORED","PRICE revision=","RESCUE_START","unlock_utc_seconds=","cause=flooded","cause=stuck","cause=tipped","RESCUE_WATCH","RECOVERY_PROMPT","result=replaced","result=confirmed","result=canceled","RESCUE_CHARGE","RECOVERY_SETTLED","RESCUE_CLEARED","PLAYER_NAME"})assert(lines.find(term)!=string::npos);
-    printf("Audit log includes prices, purchases, sync receipts and restored local balances.\n");
+    assert(lines.find("LOCAL_PROFILE_PRESERVED save=exit")!=string::npos);
+    assert(lines.find("LOCAL_PROFILE_PRESERVED save=autosave")!=string::npos);
+    assert(lines.find("NATIVE_SHOP offers=loader,pipe,hauler")!=string::npos);
+    printf("Audit log includes prices, purchases, sync receipts, native shop entries and profile protection.\n");
     static bool emitted=false;
     if(!emitted){
         emitted=true;
         std::cout<<"Begin simulated event log\n"<<lines<<"End simulated event log\n";
     }
     running=false;reset();
+    {
+        // A changed branch into the separate ban path must disable automatic removal.
+        auto pos=image.find(image.function(layout.kickPlayer),"4584c90f84|........4d8b84c3........4d85c00f84");
+        assert(pos);bytes[pos]^=1;
+        Layout partial;assert(partial.resolve(image) && !partial.kickPlayer);
+        bytes[pos]^=1;
+    }
     for(auto pos:{layout.spawnCalls[0].at,layout.spawnCalls[1].at,layout.spawnCalls[2].at,layout.buy.at,layout.classify[0].at,layout.classify[1].at,layout.board.at,layout.offers.at,layout.check.at,layout.list[0].at,layout.rx[0].at,layout.lookup[3].at,layout.lookup[4].at}){
         auto orig=bytes[pos];bytes[pos]=0x90;Layout l;assert(!l.resolve(image));bytes[pos]=orig;
     }
@@ -1775,7 +2174,7 @@ void run(const char* filename,bool chain){
         store(Ptr(bytes.data()+sharedSite+1),int32_t(clean.buy.to-sharedSite-5));
         Layout wrong;assert(!wrong.resolve(image));
     }
-    std::cout<<filename<<(chain?" shared":" direct")<<" PASS: stock price retention, size pricing for mod vehicles, F2/Escape/Close mouse release, spawner close, guest acknowledgment, F10 block and restore, guest sync, map reload, F2 host open/close, delayed catalog and save, old shortcut inactive, read-only guest F2 rules, objective counts, 38 loader sites, pack image fallback, stale SHOP rows and classification, 34 stock entries, late mod, mod purchase, vehicle purchase, board price restoration, account isolation, render, guest request, replicated receipts, server spawn check, earnings, delivery, save replay and changed-code refusal.\n";
+    std::cout<<filename<<(chain?" shared":" direct")<<" PASS: stock price retention, size pricing for mod vehicles, F2/Escape/Close mouse release, spawner close, guest acknowledgment, F10 block and restore, guest sync, map reload, F2 host open/close, delayed catalog and save, old shortcut inactive, read-only guest F2 rules, objective counts, 39 loader sites, pack image fallback, stale SHOP rows and classification, 34 stock entries, late mod, mod purchase, vehicle purchase, board price restoration, account isolation, render, guest request, replicated receipts, server spawn check, earnings, delivery, save replay and changed-code refusal.\n";
 }
 }
 int main(int argc,char**argv){
