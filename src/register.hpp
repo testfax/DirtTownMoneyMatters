@@ -3,7 +3,7 @@
 // and the clipboard contribute to the same menu result in this call.
 namespace menu {
 struct Binding {
-    Call call{},savesCall{},logo{},ticket[2]{},arrow{};
+    Call call{},savesCall{},logo{},ticket[2]{},arrow{},footer{};
     Call worldPath[2]{};
     U stringInit=0;
     U position=0,beginChild=0,endChild=0,rowHit=0;
@@ -249,6 +249,40 @@ struct Binding {
            !im.at(im.text,ctor,"56534883ec384889ce4c89c34983f80f77..488b09"))return;
         worldPath[0]={fresh,make};worldPath[1]={load,make};stringInit=ctor;
     }
+    // The start screen splits the button strip into paper and controls.
+    // Insert at the switch back to the paper channel, before it measures
+    // the final item's right edge. New controls can be inserted anywhere
+    // in that group without changing this end-of-row marker.
+    Call buttonStrip(const Image& im,const Layout& game)const{
+        if(!game.button || !game.measureButton)return {};
+        const Span parent=im.function(call.at);
+        constexpr auto edge=offsetof(ImGuiContext,LastItemData)+
+            offsetof(ImGuiLastItemData,Rect)+offsetof(ImRect,Max);
+        Unique found;
+        U first=0,channel=0;
+        for(U at=parent.begin;at+5<=parent.end;++at){
+            if(im.u8(at)!=0xe8 || at<parent.begin+7)continue;
+            auto to=im.target(at);
+            if(!to || !im.at(im.function(to),to,"4863014439c0"))continue;
+            const U splitter=im.find({std::max(parent.begin,at-32),at},"488d8a|........");
+            if(!splitter || im.u32(splitter)!=offsetof(ImDrawList,_Splitter))continue;
+            if(!first || channel!=to){first=at;channel=to;continue;}
+            Span group{first+5,at};first=at;
+            if(!im.callsTo(group,game.button))continue;
+            // GetItemRectMax is a leaf. Verify both the shared context
+            // and the full field offset before accepting this call site.
+            for(U p=at+5;p+5<=parent.end && p<=at+64;++p){
+                if(im.u8(p)!=0xe8)continue;
+                U getter=p+5+im.u32(p+1);
+                if(im.at(im.text,getter,"488b05........488b80........c3") &&
+                   getter+7+im.u32(getter+3)==context && im.u32(getter+10)==edge){
+                    found.add(at);break;
+                }
+            }
+        }
+        auto end=found.get();
+        return {end,im.target(end)};
+    }
     bool resolve(const Image& im,const Layout& game){
         *this={};
         if(!rendering(im))return false;
@@ -263,6 +297,7 @@ struct Binding {
         siteField=im.u32(field);
         if(!siteField || (siteField%8) || siteField>0x100000 || im.u32(len)!=siteField+8)return false;
         if(!screens(im))return false;
+        footer=buttonStrip(im,game);
         taskReader(im);worldPaths(im);
         logo=menuLogo(im,game);
         jobTicket(im);
@@ -292,6 +327,7 @@ static const art::Texture* logoTexture(Ptr renderer){
     return image;
 }
 static contract::Desk desk;
+static bool visible=false,footerReady=false;
 // Suppress submission of the ticket itself, including its hit targets.
 // Both callbacks receive the original arguments when the switch is off.
 using Ticket=void(*)(Ptr,size_t,uint64_t,float,bool);
@@ -299,7 +335,7 @@ using Arrow=void(*)(Ptr,Ptr,uint64_t,float,uint64_t,Ptr,U);
 static Ticket originalTicket[2]{};
 static Arrow originalArrow=nullptr;
 static bool ticketReady=false;
-static bool hideTicket(){return running && enabled && ticketReady && desk.enabled;}
+static bool hideTicket(){return running && enabled && ticketReady && visible && desk.enabled;}
 template<int N>static void drawTicket(Ptr data,size_t site,uint64_t xy,float angle,bool active){
     if(!hideTicket())originalTicket[N](data,site,xy,angle,active);
 }
@@ -309,7 +345,49 @@ static void drawArrow(Ptr list,Ptr box,uint64_t from,float y,uint64_t to,Ptr pap
 static contract::Sheet sheet;
 static ui::View view;
 static ImGuiContext* lastContext=nullptr;
-static int lastFrame=-1;
+static int lastFrame=-1,launcherFrame=-1;
+using Channel=void(*)(ImDrawListSplitter*,ImDrawList*,int);
+static Channel originalChannel=nullptr;
+static void finishButtons(ImDrawListSplitter* split,ImDrawList* list,int next){
+    if(running && enabled && footerReady && next==0)try{
+        std::lock_guard lock(guard);
+        auto g=ImGui::GetCurrentContext();
+        // The same screen draws Settings and other pages. Only register
+        // frames should have a launcher. Leave native popups in control.
+        if(g && g==lastContext && lastFrame==g->FrameCount && launcherFrame!=lastFrame && g->WithinFrameScope &&
+           g->CurrentWindow && !g->CurrentWindow->SkipItems &&
+           !strcmp(g->CurrentWindow->Name,"start screen") && list==g->CurrentWindow->DrawList &&
+           split==&list->_Splitter && split->_Current>0){
+            namespace I=ImGui;
+            const float em=I::GetFontSize();
+            const auto previous=g->LastItemData;
+            const auto& last=previous.Rect;
+            auto measure=code<ui::View::MeasureButton>(layout.measureButton)(7,"MONEY MATTERS",0.f);
+            float label=0;memcpy(&label,&measure,sizeof label);
+            float right=g->CurrentWindow->ClipRect.Max.x;
+            for(auto child:g->CurrentWindow->DC.ChildWindows)
+                if(child->Active && child->Pos.x>last.Min.x && child->Pos.y<last.Max.y &&
+                   child->Pos.y+child->Size.y>last.Min.y)right=std::min(right,child->Pos.x);
+            const float width=label+1.1f*em,gap=.5f*em;
+            // SameLine uses the live right edge, including localization,
+            // DPI and any additional buttons. Leave room for the paper.
+            const bool fits=last.Max.x+gap+width+gap<=right;
+            if(fits)I::SameLine(0.f,gap);
+            else{
+                // If the entire strip is full, avoid covering its controls.
+                const float x=std::max(g->CurrentWindow->ClipRect.Min.x+gap,right-width-gap);
+                const float y=last.Min.y-last.GetHeight()-em;
+                I::SetCursorScreenPos({x,y});
+                list->AddRectFilled({x-gap*.5f,y-gap*.5f},{x+width+gap*.5f,y+last.GetHeight()+gap*.5f},contract::Sheet::paper);
+            }
+            if(code<ui::View::GameButton>(layout.button)("Money Matters",0,false,1.1f,nullptr,0.f))
+                visible=true;
+            launcherFrame=lastFrame;
+            if(!fits)g->LastItemData=previous;
+        }
+    }catch(...){api->Log(mod,"Could not draw the Money Matters menu button.");}
+    originalChannel(split,list,next);
+}
 // On return from a real contract only, keep the last write alive before
 // reopening the ledger. No world or menu input state belongs to this job.
 static std::shared_ptr<Job> closing;
@@ -563,7 +641,7 @@ static bool refreshSites(Vec keys,Vec rows,bool force=false){
 // canceled. In particular the game still owns the result's string.
 static unsigned blocked=0;
 static void protectSave(Ptr result,Ptr state,Ptr keys=0){
-    if(!result || desk.enabled || !desk.plan.number)return;
+    if(!result || (visible && desk.enabled) || !desk.plan.number)return;
     const U action=read<U>(result);
     if(action!=4 && action!=8 && action!=2)return; // Continue, Load, Host
     size_t i=read<size_t>(result+8),j=read<size_t>(result+16),n=0,k=0;
@@ -623,6 +701,7 @@ static void page(Ptr result,Ptr keys,Ptr state){
     auto parent=g->CurrentWindow;
     if(!parent || strcmp(parent->Name,"start screen") || parent->SkipItems)return;
     if(lastContext==g && lastFrame==g->FrameCount)return;
+    const bool missedFooter=lastContext==g && lastFrame+1==g->FrameCount && launcherFrame!=lastFrame;
     lastContext=g;lastFrame=g->FrameCount;
     const Ptr renderer=current.context==g && current.frame==g->FrameCount?current.renderer:0;
     current={};
@@ -644,6 +723,10 @@ static void page(Ptr result,Ptr keys,Ptr state){
     // A refresh can temporarily leave the two vectors out of sync.
     // Continue to present the clipboard and allow enabling a draft.
     refreshSites(read<Vec>(keys),read<Vec>(state));
+    if(!visible){
+        if((!footerReady || missedFooter) && sheet.openTab((ImFont*)ctx.font_bold))visible=true;
+        return;
+    }
     desk.probe=probeTasks;
     desk.inspectNext(sites);
     const bool before=desk.enabled;
@@ -656,6 +739,7 @@ static void page(Ptr result,Ptr keys,Ptr state){
         pick=sheet.render(desk,sites,(ImFont*)ctx.font_regular,(ImFont*)ctx.font_bold,(ImFont*)ctx.font_mono);
     }
     if(closing)return;
+    if(sheet.closeRequested){visible=false;return;}
     if(before!=desk.enabled)
         api->Log(mod,"Clipboard contract #%u: Money Matters %s.",desk.plan.number,desk.enabled?"enabled":"disabled");
     if(sheet.configure){prepare();return;}

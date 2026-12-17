@@ -4,7 +4,15 @@
 namespace money {
 constexpr int slots=64; // protocol ceiling, also bounded by the verified game roster
 constexpr uint8_t prefix[8]={0xe7,'D','T','M','M',1,0,1};
-enum Msg:uint32_t {Hello=1,Request,State,TipReport,AcceptRecovery};
+// Keep the mismatch exchange independent of the ledger format.
+struct Release {
+    uint16_t major=0,minor=0,patch=0,format=1;
+    bool operator==(const Release&)const=default;
+    bool valid()const{return format==1 && (major || minor || patch);}
+    string text()const{return std::to_string(major)+"."+std::to_string(minor)+"."+std::to_string(patch);}
+};
+inline constexpr Release buildVersion{0,2,27};
+enum Msg:uint32_t {Hello=1,Request,State,TipReport,AcceptRecovery,VersionNotice,VersionOK};
 struct Message {
     uint8_t signature[8]{};
     Id epoch=0, nonce=0, request=0, user=0;
@@ -13,11 +21,16 @@ struct Message {
     uint32_t cursor=0,total=0,count=0;
     Result result=None;
     char name[64]{}, key[128]{};
+    Release version=buildVersion;
     Record rows[3]{};
     size_t size()const{return offsetof(Message,rows)+count*sizeof(Record);}
     Message(){memcpy(signature,prefix,8);}
     bool valid(size_t n)const{
-        return !memcmp(signature,prefix,8) && nonce && count<=3 && n==size() && total<=capacity
+        if(!version.valid() || memcmp(signature,prefix,8) || !nonce || count>3 || n!=size())return false;
+        if(type==VersionNotice || type==VersionOK)
+            return user && epoch && request && !quote && !cursor && !total && !count && result==None &&
+                   clean(name) && !name[0] && clean(key) && !strcmp(key,"MM.armed");
+        return total<=capacity
           && cursor<=capacity && clean(name) && clean(key) && validCash(quote) &&
           ((type==State && epoch && user && cursor+count<=total && result<=Uncertain) ||
            ((type==Hello || (type==AcceptRecovery && user && epoch && key[0] && !request && !quote && total &&
@@ -25,6 +38,7 @@ struct Message {
     }
 };
 static_assert(sizeof(Message)<=1024);
+static_assert(sizeof(Release)==8 && offsetof(Message,rows)==272);
 struct Peer {
     Id id=0,nonce=0,request=0,lastSend=0,seen=0;
     Result result=None;
@@ -34,16 +48,31 @@ struct Peer {
     uint32_t modeAck=UINT32_MAX;
     Id modeAckAt=0;
     bool dirty=false;
+    Release version{};
+    Id challenge=0;
+    bool noticeSent=false,acknowledged=false,kickAttempted=false;
+    uintptr_t source=0,connection=0;
 };
 struct Task {Record row;int slot=0;Id nonce=0;bool delivery=false;};
 struct Session {
     Id self=0,epoch=0,nonce=0,current=0,sent=0,lastReply=0,lastTry=0,serial=0;
     uint32_t total=0,appliedRule=0,appliedMode=UINT32_MAX;
+    bool askedHost=false;
+    Release version=buildVersion,hostVersion{};
+    Id versionChallenge=0,challengeSequence=0;
+    bool versionAccepted=false;
+    bool mismatch()const{return !host && versionChallenge!=0;}
+    // The join stays blocked until teardown. Only the prompt and mouse
+    // capture end on OK, so the game can show its removal screen.
+    bool versionPrompt()const{return mismatch() && !versionAccepted;}
+    bool incompatible(const Peer& p)const{
+        return host && loaded && !failure && armed() && p.id && p.version.valid() && p.version!=version;
+    }
     int advertisedMode=-1;
     Id appliedAt=0;
     // The previous session's saved count is not a live map verification.
     Cash liveObjectives=0;
-    bool host=false,loaded=false,failure=false,profileSupported=false;
+    bool host=false,loaded=false,failure=false,profileSupported=false,ordinary=false;
     int local=0;
     Path path;
     size_t headerBytes=0;
@@ -82,10 +111,11 @@ struct Session {
         bool despawn=false,checked=false;
         const char* verb()const{return despawn?"despawn":"respawn";}
     } recovery;
-    // During initial replay use the host's current mode, not an intermediate
-    // toggle from an older session. Do not expose a half-loaded active shop.
-    bool armed()const{return !host && advertisedMode>=0 && book->journal.size()<total
-        ? advertisedMode!=0 : book->enabled;}
+    // An empty Book defaults to enabled for pre-switch save compatibility.
+    // That default is never evidence of a contract on a remote host. Hello
+    // asks for the current mode. A vanilla host can remain silent forever.
+    bool unconfirmedGuest()const{return !host && local>0 && advertisedMode<0 && !mismatch();}
+    bool armed()const{return host ? book->enabled : advertisedMode==1;}
     bool accepting()const{return armed() && !pendingSetting(SystemMode);}
     bool rescueActive()const{return armed() && book->feesActive();}
     void modeChanged(){
@@ -120,14 +150,14 @@ struct Session {
         return it!=book->people.end() && it->second.purchased;
     }
     void tell(const string& s){notice=s;noticeAt=current;}
-    bool ready()const{return !failure && loaded && self && book->people.count(self) &&
+    bool ready()const{return !failure && !mismatch() && loaded && self && book->people.count(self) &&
         (host || (epoch && book->journal.size()==total && current-lastReply<8000));}
-    void begin(bool owner,Id me,Id token,string who,int number,const Path& file,valuation::Inputs specs={},const Path& profile={}){
+    void begin(bool owner,Id me,Id token,string who,int number,const Path& file,valuation::Inputs specs={},const Path& profile={},MapOpen mode=MapOpen::Play){
         self=me;nonce=token;host=owner;epoch=owner?token:0;name=std::move(who);path=file;local=number;
         online[local]=self;
         if(owner){
             if(path.empty() || !me){failure=true;return;}
-            io=Job::launch(path,{},std::move(specs),SIZE_MAX,me,profile,headerBytes,contractNumber);
+            io=Job::launch(path,{},std::move(specs),SIZE_MAX,me,profile,headerBytes,contractNumber,mode);
         }
     }
     void answer(const Task& t,Result result){
@@ -140,6 +170,7 @@ struct Session {
     }
     bool enqueue(const Record& r,int slot=0,Id peerNonce=0){
         if(!host || failure || todo.size()>=128)return false;
+        if(ordinary && r.kind!=Join)return false;
         // Enforce limits on new edits without invalidating historic ledgers,
         // earnings or funds brought forward from an eligible map.
         if(r.kind==SystemMode){
@@ -232,9 +263,10 @@ struct Session {
         return nullptr;
     }
     bool blockSpawner()const{
+        if(mismatch())return true;
         if(!armed())return false;
-        // Do not let a joining guest open the sheet before replaying the
-        // host's rule. A new map (no Spawner record) defaults to allowed.
+        // After the host confirms Money Matters, wait for the rule replay.
+        // A new map without a Spawner record defaults to allowed.
         if(!loaded || (!host && (!epoch || book->journal.size()!=total)))return true;
         if(book->disableSpawner)return true;
         auto pending=pendingSetting();
@@ -262,6 +294,11 @@ struct Session {
     }
     void dispatched(int slot,const Message& m,bool ok){
         auto& p=peers[slot];
+        if(m.type==VersionNotice){
+            if(ok && p.challenge==m.request && p.nonce==m.nonce)p.noticeSent=true;
+            if(!ok)p.dirty=true;
+            return;
+        }
         if(!ok){p.cursor=m.cursor;p.dirty=true;return;}
         p.submitted=std::max(p.submitted,m.cursor+m.count);
         for(unsigned j=0;j<m.count;j++)if(m.rows[j].serial==book->spawnerSerial)p.dispatched=m.rows[j].serial;
@@ -297,6 +334,7 @@ struct Session {
             auto j=std::move(io);
             if(!j->good){fault();return;}
             if(!j->row.serial){
+                ordinary=j->ordinary;
                 automatic.merge(j->automatic);
                 book=std::move(j->loaded);loaded=true;identify(self,name);
                 for(auto& peer:peers)peer.dirty=true;
@@ -373,13 +411,39 @@ struct Session {
                 else tell("Change refused. Check the amount and existing spending.");
                 continue;
             }
+            if(ordinary){
+                // Keep the normal multiplayer handshake, including name changes,
+                // entirely in memory. No transaction can reach the disk writer.
+                if(r.kind!=Join || !book->apply(r)){fault();return;}
+                for(auto& p:peers)p.dirty=true;
+                continue;
+            }
             writing=t;io=Job::launch(path,r,{},SIZE_MAX,0,{},headerBytes,contractNumber);break;
         }
     }
     void fromGuest(int slot,Id authenticated,const Message& m){
         if(!host || slot<1 || slot>=slots || !authenticated || authenticated!=online[slot] ||
-           authenticated==self || m.type==State || !m.valid(m.size()))return;
+           authenticated==self || m.type==State || m.type==VersionNotice || !m.valid(m.size()))return;
         auto& p=peers[slot];
+        if(m.type==VersionOK){
+            if(incompatible(p) && p.noticeSent && !p.kickAttempted && p.id==authenticated &&
+               m.user==authenticated && m.epoch==epoch && m.nonce==p.nonce &&
+               m.version==p.version && m.request==p.challenge){
+                p.acknowledged=true;p.seen=current;
+            }
+            return;
+        }
+        if(m.type==Hello){
+            if(m.user && m.user!=authenticated)return;
+            if(p.id==authenticated && p.nonce==m.nonce && p.version.valid() && p.version!=m.version)return;
+            if(m.version!=version){
+                if(p.id!=authenticated || p.nonce!=m.nonce){
+                    p={};p.id=authenticated;p.nonce=m.nonce;p.version=m.version;
+                }
+                p.seen=current;p.dirty=true;
+                return;
+            }
+        }else if(m.version!=version || incompatible(p))return;
         if(m.type==AcceptRecovery){
             if(m.epoch==epoch && authenticated==m.user && p.id==authenticated && p.nonce==m.nonce &&
                m.cursor<=book->journal.size()){
@@ -406,6 +470,7 @@ struct Session {
             if(m.type!=Hello && m.epoch==epoch)return;
             p={};p.id=authenticated;p.nonce=m.nonce;
         }
+        p.version=m.version;
         // Steam may supply the local name only after the first handshake.
         // A Hello can label only its own connection, never an ID it names.
         if(m.type==Hello && (connecting || m.epoch==epoch) && (!m.user || m.user==authenticated))
@@ -439,8 +504,18 @@ struct Session {
         if(!host || slot<1 || slot>=slots || (!loaded && !failure))return false;
         auto &p=peers[slot];
         if(!p.id || online[slot]!=p.id || current-p.seen>8000)return false;
+        if(p.version!=version){
+            if(!incompatible(p) || p.acknowledged || p.kickAttempted ||
+               (!p.dirty && p.challenge && current-p.lastSend<1500))return false;
+            if(!p.challenge)p.challenge=++challengeSequence;
+            m=Message{};m.type=VersionNotice;m.version=version;
+            m.epoch=epoch;m.user=p.id;m.nonce=p.nonce;m.request=p.challenge;put(m.key,"MM.armed");
+            p.dirty=false;p.lastSend=current;
+            return true;
+        }
         if(!p.dirty && p.cursor>=book->journal.size() && current-p.lastSend<2500)return false;
         m=Message{};m.type=State;m.quote=now();m.nonce=p.nonce;m.epoch=epoch;m.user=p.id;
+        m.version=version;
         put(m.key,book->enabled?"MM.armed":"MM.off");
         m.result=failure?Disk:p.result;m.request=p.request;
         m.total=uint32_t(book->journal.size());m.cursor=std::min(m.total,p.cursor);
@@ -450,6 +525,12 @@ struct Session {
         return true;
     }
     bool forHost(Message& m){
+        if(mismatch()){
+            if(!versionAccepted || (lastTry && current-lastTry<750))return false;
+            m=Message{};m.type=VersionOK;m.version=version;m.user=self;m.nonce=nonce;
+            m.epoch=epoch;m.request=versionChallenge;put(m.key,"MM.armed");
+            lastTry=current;return true;
+        }
         if(!host && recovery.submitted && ready() && current-recovery.submitted<8000 &&
            (!recovery.lastSend || current-recovery.lastSend>=650) && (!lastTry || current-lastTry>=60)){
             auto tip=incident();
@@ -457,7 +538,7 @@ struct Session {
                 m=Message{};m.type=AcceptRecovery;m.nonce=nonce;m.user=self;m.epoch=epoch;
                 m.total=tip->serial;m.cursor=uint32_t(book->journal.size());
                 put(m.name,recovery.verb());put(m.key,recovery.key);
-                recovery.lastSend=lastTry=current;return true;
+                m.version=version;recovery.lastSend=lastTry=current;return true;
             }
         }
         if(!host && !sent && ready() && rescueActive() && !reports[local].key.empty() && current-reports[local].at<=2500){
@@ -465,11 +546,12 @@ struct Session {
             if(!book->incidents.count(report.key) && (!lastReport || current-lastReport>=500) && (!lastTry || current-lastTry>=50)){
                 m=Message{};m.type=TipReport;m.nonce=nonce;m.user=self;m.epoch=epoch;
                 m.total=book->rescueRevision;put(m.name,name);put(m.key,report.key);
-                lastReport=current;return true;
+                m.version=version;lastReport=current;return true;
             }
         }
         if(host || failure || !nonce || (lastReport && current-lastReport<50) || (lastTry && current-lastTry<(sent?1100:1800)))return false;
         m=sent?outgoing:Message{};m.epoch=epoch;m.nonce=nonce;
+        m.version=version;
         if(!sent && epoch)m.user=self;
         if(!sent && ready() && appliedMode==book->modeRevision)
             m.quote=Cash(appliedMode)*2+armed();
@@ -480,25 +562,40 @@ struct Session {
             m.user=self;m.total=appliedRule;
             put(m.key,book->disableSpawner?"F10.blocked":"F10.allowed");
         }
+        if(m.type==Hello)askedHost=true;
         lastTry=current;return true;
     }
     void fromHost(const Message& m){
-        if(host || m.type!=State || m.nonce!=nonce || !m.valid(m.size()))return;
+        if(host || !askedHost || m.nonce!=nonce || !m.valid(m.size()) || (self && self!=m.user))return;
+        if(m.type==VersionNotice){
+            if(m.version==version || (epoch && epoch!=m.epoch) || mismatch() || loaded)return;
+            self=m.user;epoch=m.epoch;hostVersion=m.version;versionChallenge=m.request;
+            versionAccepted=false;lastTry=0;return;
+        }
+        if(m.type!=State || mismatch() || m.version!=version)return;
+        const int reply=!strcmp(m.key,"MM.armed")?1:!strcmp(m.key,"MM.off")?0:-1;
+        if(reply<0)return;
         if(m.result==Disk){fault();return;}
+        if(!m.total || (epoch!=m.epoch && !m.count))return;
         if(epoch!=m.epoch){
             if(m.cursor){lastTry=0;sent=0;return;}
             if(sent)tell("Host session changed. Check Purchased Items before buying again.");
             book=std::make_shared<Book>();epoch=m.epoch;sent=0;loaded=false;appliedRule=0;appliedAt=0;
-            recovery={};reports={};advertisedMode=-1;appliedMode=UINT32_MAX;hostSeconds=0;self=m.user;online[local]=self;total=0;
+            recovery={};reports={};appliedMode=UINT32_MAX;hostSeconds=0;self=m.user;online[local]=self;total=0;
         }
         if(m.user!=self || m.cursor>book->journal.size()){lastTry=0;return;}
-        if(m.total>=total)advertisedMode=!strcmp(m.key,"MM.off")?0:!strcmp(m.key,"MM.armed")?1:-1;
         for(uint32_t j=0;j<m.count;j++){
             auto &r=m.rows[j];
             if(j+m.cursor<book->journal.size()){
                 if(memcmp(&book->journal[j+m.cursor],&r,sizeof r)){fault();return;}
             }else if(!book->replay(r)){fault();return;}
             else if(r.kind==SystemMode)modeChanged();
+        }
+        // Only commit a validated response for the current join. An old
+        // packet or a lost heartbeat cannot switch an active guest to stock.
+        if(m.total>=total){
+            if(m.total==book->journal.size() && book->enabled!=bool(reply)){fault();return;}
+            advertisedMode=reply;hostVersion=m.version;
         }
         if(m.quote>0){hostSeconds=m.quote;clockAt=current;}
         total=std::max(total,m.total);lastReply=current;loaded=true;

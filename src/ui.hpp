@@ -836,9 +836,9 @@ struct View {
         if(I::BeginChild("MapRules",{std::min(302*s,I::GetContentRegionAvail().x*.35f),0},ImGuiChildFlags_Borders,ImGuiWindowFlags_HorizontalScrollbar)){
             section(launchMap.empty()?"CURRENT MAP":"LAUNCH MAP",red);rule(ink,1);
             I::PushFont(heavy(),21*s);
-            words(!g.ready()?"Syncing with host":!launchMap.empty()?launchMap:b.mapName.empty()?"Current job":b.mapName);
+            words(g.unconfirmedGuest()?"Regular Dirt Town":!g.ready()?"Syncing with host":!launchMap.empty()?launchMap:b.mapName.empty()?"Current job":b.mapName);
             I::PopFont();I::Spacing();
-            if(g.ready() && !g.armed()){
+            if(g.unconfirmedGuest() || (g.ready() && !g.armed())){
                 section("MONEY MATTERS OFF",soft);
                 words("Dirt Town's normal shop and spawning rules apply. The saved rules on the right are inactive.");
                 if(g.host && admin)words("Enable Money Matters and select a contract on the main menu.");
@@ -887,15 +887,15 @@ struct View {
             guide("F2 AND F10","F2 opens Shop Rules for guests and controls for the host. Disabling F10 blocks the shortcut for everyone. You can still spawn purchased equipment at the shop trailer. Each rule has its own 24-hour lock when enabled. Time away counts.");
         }I::EndChild();
     }
-    bool recoveryPopup=false,ruleWarning=false;
+    bool recoveryPopup=false,ruleWarning=false,versionPopup=false;
     Id warningEpoch=0;
     Kind warningRule=RescueRule;
     unsigned warningContract=0;
     static constexpr char warningId[]="Confirm shop rule##dtmm";
     static constexpr auto panel=rgb(37,40,39),light=rgb(250,246,231),muted=rgb(211,214,204);
     static constexpr auto amber=rgb(255,209,77),warm=rgb(255,150,86),edge=rgb(108,112,103);
-    // Rule and recovery dialogs use the same dark game controls and modal behavior.
-    template<class Content> bool rescueDialog(const char* id,bool show,V screen,Content content){
+    // Use the same game-style controls and modal behavior for all warnings.
+    template<class Content> bool modalDialog(const char* id,bool show,V screen,Content content){
         if(show && !I::IsPopupOpen(id))I::OpenPopup(id);
         if(!I::IsPopupOpen(id))return false;
         I::SetNextWindowPos({screen.x*.5f,screen.y*.5f},ImGuiCond_Always,{.5f,.5f});
@@ -931,13 +931,30 @@ struct View {
         I::PopStyleColor(10);
         return open;
     }
+    static constexpr char versionId[]="Money Matters version##dtmm";
+    void versionSheet(Session& g,V screen,bool show){
+        versionPopup=modalDialog(versionId,show && g.versionPrompt(),screen,[&](auto button){
+            title("MONEY MATTERS");
+            rule(orange);
+            words("Your Money Matters version differs from the host's version.");
+            I::PushFont(heavy(),18*s);
+            I::TextColored(amber,"HOST: Version %s",g.hostVersion.text().c_str());
+            I::Text("Yours: Version %s",g.version.text().c_str());
+            I::PopFont();
+            rule(edge,1);
+            words("You will be removed from the game, please update.");
+            if(!button("OK",I::GetContentRegionAvail().x,true,true))return false;
+            g.versionAccepted=true;g.lastTry=0;
+            return true;
+        });
+    }
     void ruleSheet(Session& g,V screen){
         const bool rescue=warningRule==RescueRule;
         const bool active=ruleWarning && warningEpoch==g.epoch && warningContract==g.contractNumber &&
             rules && admin && g.configurable() && g.ready() && g.accepting() &&
             (rescue?(g.rescueSupported && !g.book->rescues):!g.book->disableSpawner) &&
             !g.pendingSetting(warningRule) && !g.recovery.serial;
-        ruleWarning=rescueDialog(warningId,active,screen,[&](auto button){
+        ruleWarning=modalDialog(warningId,active,screen,[&](auto button){
             title(rescue?"RESCUES ARE EXPENSIVE":"DISABLE F10 SPAWNING");
             rule(orange);
             I::PushFont(bold,19*s);
@@ -968,7 +985,7 @@ struct View {
     void recoverySheet(Session& g,V screen){
         auto& pending=g.recovery;
         auto t=g.incident();
-        recoveryPopup=rescueDialog("Vehicle recovery##dtmm",t!=nullptr,screen,[&](auto button){
+        recoveryPopup=modalDialog("Vehicle recovery##dtmm",t!=nullptr,screen,[&](auto button){
             bool close=false;
             bool mine=t->user==g.self;
             bool waiting=pending.submitted!=0;
@@ -1063,6 +1080,12 @@ struct View {
         V screen=I::GetIO().DisplaySize;
         if(screen.x<480 || screen.y<320)return;
         s=std::clamp(std::min({scale,screen.x/910,screen.y/664}),.58f,1.9f);bold=heavy;
+        if(g.mismatch()){
+            admin=rules=history=false;
+            Theme theme(s);I::PushFont(body,17*s);
+            versionSheet(g,screen,true);
+            I::PopFont();return;
+        }
         if(!g.host)admin=false;
         if(rules && !admin)s=std::clamp(std::min({scale,screen.x/1040,screen.y/740}),.58f,1.9f);
         else if(admin)s=std::clamp(std::min({scale,screen.x/1290,screen.y/881}),.58f,1.9f);

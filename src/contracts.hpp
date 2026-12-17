@@ -425,6 +425,7 @@ struct Desk {
     }
     bool init(Path where,Id user,string name){
         if(where.empty() || !user)return false;
+        enabled=false;
         dir=std::move(where);owner=user;who=name.empty()?"Host":name;
         std::error_code ec;std::filesystem::create_directories(dir,ec);
         if(ec || !fresh())return false;
@@ -435,6 +436,10 @@ struct Desk {
             if(!ec && t>best){best=t;latest=n;}
         }
         if(latest && !open(latest))note="Could not read the previous contract. Choose another.";
+        // A saved contract may still be armed, including during a timed
+        // rule lock. Start locally switched off without editing its ledger.
+        parked=created && editor.armed();
+        enabled=false;
         return true;
     }
     void advance(){

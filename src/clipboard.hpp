@@ -25,7 +25,7 @@ struct Sheet {
     float s=1;
     V origin{};
     ImFont *bold=nullptr,*regular=nullptr,*mono=nullptr;
-    bool muted=false,configure=false;
+    bool muted=false,configure=false,closeRequested=false;
     bool (*loadCatalog)(Catalog&)=nullptr;
     static constexpr C dark=IM_COL32(47,38,23,255),quiet=IM_COL32(102,87,63,255),
         red=IM_COL32(158,57,38,255),paper=IM_COL32(249,241,213,255),
@@ -60,14 +60,15 @@ struct Sheet {
         bool same=dc.IsSameLine,positioned=dc.IsSetPos;
         MenuControls::End endChild;
         bool show;
-        explicit Scope(Sheet& sheet):endChild(sheet.controls.end){
+        explicit Scope(Sheet& sheet,bool tab=false):endChild(sheet.controls.end){
             ctx.NextItemData.ClearFlags();ctx.NextWindowData.ClearFlags();
             // The preceding site list can leave a list-only clip. Scope
             // this sibling to the start screen and restore the list clip.
             const auto& bounds=ctx.CurrentWindow->InnerClipRect;
             I::PushClipRect(bounds.Min,bounds.Max,false);
             sheet.controls.position(sheet.origin);
-            show=sheet.controls.begin("DirtTownMoneyMatters",{W*sheet.s,H*sheet.s},
+            show=sheet.controls.begin(tab?"MoneyMattersTab":"DirtTownMoneyMatters",
+                {(tab?182.f:W)*sheet.s,(tab?48.f:H)*sheet.s},
                 ImGuiChildFlags_NavFlattened,ImGuiWindowFlags_NoBackground|
                 ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
         }
@@ -325,7 +326,7 @@ struct Sheet {
     }
     void operators(Desk& desk){
         constexpr auto id="Operators##MMOperators";
-        if(button("##operators",406,50,120,34,"Operators",desk.created && !desk.busy())){
+        if(button("##operators",406,50,106,34,"Operators",desk.created && !desk.busy())){
             // Older journals have only item keys. Consult the local shop
             // for those keys only. Never query the current session roster.
             collect(desk);
@@ -623,9 +624,21 @@ struct Sheet {
             }
         }
     }
+    // If a future game stops exposing a verifiable button row, keep a
+    // compact opener in the clipboard's own space, clear of the footer.
+    bool openTab(ImFont* heavy){
+        geometry(I::GetIO().DisplaySize);
+        if(s<.32f)return false;
+        origin=point((W-182)*.5f,46);
+        Scope scope(*this,true);
+        if(!scope.show)return false;
+        Face title(heavy);bold=title.font;muted=false;
+        draw()->AddRectFilled(point(0,0),point(182,48),paper);
+        return button("##mmOpen",5,5,172,38,"Money Matters",true,false,18);
+    }
     Choice render(Desk& desk,const vector<Site>& rows,ImFont* body,ImFont* heavy,ImFont* type){
         Choice action;
-        configure=false;
+        configure=closeRequested=false;
         auto screen=I::GetIO().DisplaySize;
         if(screen.x<640 || screen.y<400 || I::GetCurrentWindow()->SkipItems)return {};
         geometry(screen);if(s<.32f)return {};
@@ -645,9 +658,11 @@ struct Sheet {
             auto check=target("##enable",box,true);
             if(check.pressed)desk.enable(!desk.enabled);
             operators(desk);
-            configure=button("##configure",535,50,136,34,"Configure",desk.created && desk.canEdit());
-            if(!desk.created && over(point(535,50),point(671,84)))
+            configure=button("##configure",521,50,108,34,"Configure",desk.created && desk.canEdit());
+            if(!desk.created && over(point(521,50),point(629,84)))
                 I::SetTooltip("Save the contract with Create Contract to enable Configure.");
+            controls.position(point(638,50));
+            closeRequested=ui::closeButton(s);
             auto d=draw();
             d->AddRectFilled(point(30,103),point(55,128),desk.enabled?gold:IM_COL32(237,222,164,255));
             d->AddRect(point(30,103),point(55,128),check.hover?red:dark,0,std::max(1.f,(check.down?3.f:2.f)*s));

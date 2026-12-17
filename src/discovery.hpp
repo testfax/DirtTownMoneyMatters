@@ -9,7 +9,8 @@ struct Layout {
     Call spawnCalls[3]{};
     Call orderAction{},resetAction[2]{},respawnDialog{};
     U orderBusy=0,personalIndex=0,siteIndex=0;
-    U engine=0,controlledIndex=0,drivingInputs=0,inputStride=0,parkReleased=0;
+    U engine=0,engineProbes=0,engineWarm=0,controlledIndex=0,controlledKind=0,vehicleKind=0;
+    U drivingInputs=0,inputStride=0,parkReleased=0;
     U machines=0,simulators=0,occupied=0,spawnState=0,spawnOwner=0,spawnSteam=0;
     struct SiteFleet {
         U sendBack=0,head=0,model=0,check=0,descriptors=0,taskMachine=0;
@@ -25,13 +26,44 @@ struct Layout {
     U writeOwned=0,readCredits=0,profileDir=0;
     Call moneySave[2]{};
     int playerSlots=0;
-    U peerSlot=0,peerClosed=0,jobIncome=0,salesIncome=0;
+    U peerSlot=0,peerClosed=0,sendSlot=0,kickPlayer=0,jobIncome=0,salesIncome=0;
     U missionActive=0,taskDefs=0,taskStates=0;
     U definitionStride=0,stateStride=0;
     U registry=0,registryStride=0, allowed=0, picture=0, texture=0, decode=0, packImage=0, translate=0, saveName=0, destroy=0, deliver=0;
     U owners=0, credits=0, peerList=0, host=0, local=0, steam=0, netActive=0, netHost=0;
     int problem=0;
     const char* area="image";
+    // The game's dispatchers load a method from the chassis vtable, then
+    // compare it with two model-specific accessors. Identify each method
+    // from the accessor bodies. Never use a guessed table index.
+    struct VehicleMethods {
+        U position=0,facing=0,pose=0,dispatch=0;
+        explicit operator bool()const{return position && position<facing && facing<pose && dispatch;}
+    };
+    static VehicleMethods vehicleMethods(const Image& im){
+        VehicleMethods out;
+        constexpr Pattern probe("4883ec..4889c8488b0a4c8b81|........488d0d........4939c874..488d0d........4939c8");
+        constexpr Pattern direction("c5f81082........4889c8c5f81101c3");
+        for(U i=im.pdata.begin;i<im.pdata.end;i+=12){
+            const Span body{im.u32(i),im.u32(i+4)};
+            if(!im.at(body,body.begin,probe))continue;
+            const U arg=body.begin+probe.mark,slot=im.u32(arg);
+            if(!slot || slot%8 || slot>1024)continue;
+            const U first=arg+11+im.u32(arg+7),second=arg+23+im.u32(arg+19);
+            if(!im.text.contains(first) || !im.text.contains(second))continue;
+            if(im.at(im.text,first,direction) && im.at(im.text,second,direction)){
+                if(out.dispatch)return {};
+                out.facing=slot;out.dispatch=body.begin;
+            }else if(im.at(im.text,first,"c5fe6f82........4889c8c5fe7f01")){
+                if(out.position && out.position!=slot)return {};
+                out.position=slot;
+            }else if(im.at(im.text,second,"c5fe6f82........c5fe7f01c5fe6f82........")){
+                if(out.pose && out.pose!=slot)return {};
+                out.pose=slot;
+            }
+        }
+        return out;
+    }
     bool resolve(const Image &im){
         *this={};
         area="shop and world entry";
@@ -66,7 +98,9 @@ struct Layout {
         // NativeOffer is shared by the board and purchase function. Both
         // must still load its 32-bit cost after the two native strings.
         REQUIRE(find(ui,"c5ba5a4d40") && find(purchase,"c5ca5a5540488b13"));
-        registry=call(purchase,"4c8b6b084889c5488b034889442438|e8........488b4424484c8b742440").to;
+        auto registryRead=call(purchase,"4c8b6b084889c5488b0348894424..|e8........488b4424..4c8b7424..");
+        registry=registryRead.to;
+        REQUIRE(registry && im.u8(registryRead.at+9)==im.u8(registryRead.at+14)+8);
         REQUIRE(owns(registry,"4157415641554154555756534881ec........48898c24"));
         area="shop classification";
         // The board's classifier dereferences a missing row on some builds.
@@ -92,12 +126,17 @@ struct Layout {
         // Use the same optional control as Buy. Require its label measurer,
         // argument layout and text-plus-padding sizing code as independent checks.
         auto control=call(ui,"31d24889c148c74424200000000041b801000000|e8........4885f675..84c00f85");
-        if(owns(control.to,"4157415641554154555756534881ec98010000c5f811b4")){
+        if(owns(control.to,"4157415641554154555756534881ec........c5f811b424")){
             auto span=im.function(control.to);
-            auto measure=call(span,"488b8424880000004889442470|e8........48894424584883bc240002000000");
-            if(owns(measure.to,"534883ec504889d389ca488d4c2440c5fa11542470") &&
-               find(span,"4889cb4189d744888424f0010000c4c1797edd") &&
-               find(span,"c5fa590d........c4e24199e64c8d8c24a8000000")){
+            const U frame=im.u32(control.to+15);
+            auto measure=call(span,"488b8424........48894424..|e8........48894424..4883bc24........00");
+            // Stack storage for temporaries can change. The two incoming
+            // arguments must still agree with the frame and saved registers.
+            if(owns(measure.to,"534883ec..4889d389ca488d4c24..c5fa115424..") &&
+               frame>=128 && frame<8192 && (frame&15)==8 &&
+               field(span,"4889cb4189d744888424|........c4c1797edd")==frame+88 &&
+               im.u32(measure.at+14)==frame+104 &&
+               find(span,"c5fa590d........c4e24199e64c8d8c24........")){
                 button=control.to;measureButton=measure.to;
             }
         }
@@ -146,11 +185,12 @@ struct Layout {
            im.callsTo(im.text,saver.to)==2 &&
            im.u32(saver.at-12)==credits && im.u32(endSave.at-12)==credits &&
            im.u32(saver.at-4)==owners && im.u32(endSave.at-4)==owners && im.u32(reader.at+28)==credits &&
-           owns(saver.to,"56534883ec684889cac5f910d1488d4c2420e8") &&
-           owns(reader.to,"534883ec50488d4c2430e8........488d4c2430e8")){
+           owns(saver.to,"56534883ec..4889cac5f910d1488d4c24..e8") &&
+           owns(reader.to,"534883ec..488d4c24..e8........488d4c24..e8") &&
+           im.u8(reader.to+9)==im.u8(reader.to+19)){
             auto saveBody=im.function(saver.to),loadBody=im.function(im.target(reader.to+10));
-            auto suffix=find(saveBody,"488b104c8b4008488d4c24404c8d0d|........e8........4989f04889da");
-            auto pathfn=call(saveBody,"488b5c2420|e8........488b104c8b4008488d4c2440");
+            auto suffix=find(saveBody,"488b104c8b4008488d4c24..4c8d0d|........e8........4989f04889da");
+            auto pathfn=call(saveBody,"488b5c24..|e8........488b104c8b4008488d4c24..");
             auto readpath=call(loadBody,"4889cb|e8........4c8d0d........488d8c24");
             if(suffix && pathfn.to && pathfn.to==readpath.to &&
                im.stringAt(im.rodata,suffix+4+im.u32(suffix),"/owned.toml")){
@@ -258,6 +298,30 @@ struct Layout {
             if(n>=1 && n<=64 && im.u32(bound+25)==steam+n*8)playerSlots=int(n);
         }
         REQUIRE(playerSlots && steam+U(playerSlots)*8<=netActive);
+        // Follow the host's native confirmation action. The fourth argument
+        // selects a ban. Verify that FALSE goes directly to the kick path,
+        // skipping the Steam ID lookup and persistent ban list entirely.
+        auto kickAction=[&]() -> U {
+            auto action=call(loop,"448b8424........488b8c24........4189d94c89e2c78424........ffffffff|e8........80bc24........0074..84c0");
+            if(!action.to || im.u32(action.at-29)!=im.u32(action.at-8))return 0;
+            auto fn=im.function(action.to);
+            auto flag=find(fn,"0fb681|........83f0014989d34489c24889ce4589c2c1ea1f");
+            auto list=find(fn,"4c8b86|........488b86........4c39c074");
+            auto skip=find(fn,"4584c90f84|........4d8b84c3........4d85c00f84");
+            U start=skip+4+im.u32(skip);
+            if(!skip || !fn.contains(start) || start>=skip)return 0;
+            Span branch{start,skip};
+            auto kicked=find(branch,"4489d24c8d05|........488d0d........4c899c24");
+            auto remove=find(branch,"c743|..ffffffff4889f14531c9448b8424");
+            if(!flag || !list || !skip || !kicked || !remove ||
+               im.u32(flag)!=host || im.u32(list)!=peerList+8 || im.u32(list+7)!=peerList ||
+               im.u32(skip+8)!=steam || im.u8(remove)!=peerSlot ||
+               start!=kicked-6 || kicked>=remove ||
+               !im.stringAt(im.rodata,kicked+4+im.u32(kicked),"kicked") ||
+               !im.stringAt(im.rodata,kicked+11+im.u32(kicked+7),"net: player %d %s"))return 0;
+            return action.to;
+        };
+        kickPlayer=kickAction();
         area="job progress";
         // Match the game's own loop across all tasks and jobs. The tracker
         // visibility and the amount paid out are independent of completion.
@@ -337,12 +401,17 @@ struct Layout {
         if(machines && flood && diag && im.stringAt(im.rodata,flood+39+im.u32(flood+35),"Engine flooded. {0}")){
             U mode=im.u32(flood+2),count=im.u32(flood+11),warm=im.u32(flood+26);
             if(mode>0x100 && mode<0x4000 && mode==im.u32(diag+3) && count==im.u32(diag+25) &&
-               warm==im.u32(diag+40) && mode+8==count && count+12==warm)engine=mode;
-            auto a=find(im.function(flood),"4989ca83b9........0275..8b81........85c078..488b89........498b92........4829ca");
-            auto b=find(stats,"4183bf........020f85........41399f........0f94c0");
+               warm==im.u32(diag+40) && mode<count && count<warm && warm-mode<=128 && !(warm%4)){
+                engine=mode;engineProbes=count;engineWarm=warm;
+            }
+            auto a=find(im.function(flood),"4989ca83b9..........75..8b81........85c078..488b89........498b92........4829ca");
+            auto b=find(stats,"4183bf..........0f85........41399f........0f94c0");
             if(a && b && im.u32(a+25)==machines && im.u32(a+32)==machines+8 && im.u32(a+5)==im.u32(b+3)
-               && im.u32(a+14)==im.u32(b+17) && im.u32(a+5)==im.u32(a+14)+4 && im.u32(a+14)>machines && im.u32(a+5)<local)
-                controlledIndex=im.u32(a+14);
+               && im.u32(a+14)==im.u32(b+17) && im.u32(a+14)>machines && im.u32(a+5)<local
+               && im.u32(a+5)>im.u32(a+14) && im.u32(a+5)-im.u32(a+14)<=64 && !(im.u32(a+5)%4)
+               && im.u8(a+9) && im.u8(a+9)<128 && im.u8(a+9)==im.u8(b+7)){
+                controlledIndex=im.u32(a+14);controlledKind=im.u32(a+5);vehicleKind=im.u8(a+9);
+            }
         }
         if(controlledIndex && cab.to && cab.to==forwardStation.to && im.u32(cab.at-10)==controlledIndex &&
            owns(cab.to,"4157415641554154555756534881ec........c5f811b424........c5f811bc24........488b81") &&
@@ -380,10 +449,15 @@ struct Layout {
             }
         }
         baseCount=0;
-        if(machines)for(U v=im.rodata.begin+16;v+0x140<=im.rodata.end && baseCount<bases.size();v+=8){
+        const auto methods=vehicleMethods(im);
+        if(machines && methods)for(U v=im.rodata.begin+16;v+methods.pose+8<=im.rodata.end && baseCount<bases.size();v+=8){
             if(im.read<uint64_t>(v-8) || im.read<uint64_t>(v-16))continue;
-            const U pos=im.ptr(v+0xe0),face=im.ptr(v+0x120),pose=im.ptr(v+0x138);
-            if(!im.at(im.text,im.ptr(v+0x128),"4883ec284889c8488b0a4c8b8120010000") || !pose)continue;
+            const U pos=im.ptr(v+methods.position),face=im.ptr(v+methods.facing),pose=im.ptr(v+methods.pose);
+            if(!pose || !face)continue;
+            bool chassis=false;
+            for(U offset=methods.facing+8;offset<methods.pose;offset+=8)
+                if(im.ptr(v+offset)==methods.dispatch){chassis=true;break;}
+            if(!chassis)continue;
             Basis b{};b.table=v;
             if(im.at(im.text,face,"c5f81082........4889c8c5f81101c3")){
                 U forward=im.u32(face+4);
@@ -469,7 +543,17 @@ struct Layout {
         };
         fleet=siteFleet();
         area="network transport";
-        REQUIRE(find(poll,"488b0b488b01ff5018") && find(poll,"488b01ff502084c0"));
+        // Both native reliable sends use the same connection, lane and
+        // vector length convention. Verify against the receive loop too.
+        auto reply=find(handler,"498b0e4c8b8424........31d2448b8c24........488b014529c1ff50|..");
+        auto packet=find(im.text,"488b0b4c8b4424..31d2448b4c24..488b014529c1ff50|..");
+        auto status=find(poll,"488b0b488b01ff50|..89c584c0");
+        auto receive=find(poll,"488b0b488d9424........488b01ff50|..84c0");
+        REQUIRE(reply && packet && status && receive && im.function(packet) &&
+                im.u32(reply-12)==im.u32(reply-22)+8 && im.u8(packet-9)==im.u8(packet-16)+8);
+        sendSlot=im.u8(reply);
+        REQUIRE(sendSlot && sendSlot<=104 && !(sendSlot%8) && sendSlot==im.u8(packet) &&
+                sendSlot+8==im.u8(status) && sendSlot+16==im.u8(receive));
         area="ready";return true;
 #undef REQUIRE
     }

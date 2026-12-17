@@ -12,6 +12,7 @@
 #endif
 namespace money {
 using Path=std::filesystem::path;
+enum class MapOpen { Play, CreateLegacy };
 // Only the worker touches the sidecar. One outstanding operation per map.
 // Exclusive write access plus a size check prevents stale or concurrent appends.
 struct Job {
@@ -130,15 +131,34 @@ struct Job {
     valuation::Quotes automatic;
     size_t expected=SIZE_MAX;
     bool good=false, recovered=false;
+    bool resumeOnly=false,ordinary=false;
     std::atomic<bool> done{false};
+    // Normal hosts still have to tell guests that the shop is off. Keep
+    // that tiny state in memory, without importing the last standalone job.
+    bool nativeShop(){
+        auto state=std::make_shared<Book>();
+        Record off;off.kind=SystemMode;off.when=std::time(nullptr);off.seal(1);
+        if(!state->apply(off))return false;
+        for(const auto& item:specs)
+            if(item.modded && item.group==Category::Vehicles)
+                automatic.emplace(item.id,valuation::evaluate(item));
+        loaded=std::move(state);ordinary=true;
+        return true;
+    }
     void run(){
+        const bool existing=headerBytes || resumeOnly;
 #ifdef _WIN32
-        FILE* f=_wfsopen(path.c_str(),headerBytes?L"r+b":L"a+b",_SH_DENYWR);
+        FILE* f=_wfsopen(path.c_str(),existing?L"r+b":L"a+b",_SH_DENYWR);
 #else
-        FILE* f=fopen(path.c_str(),headerBytes?"r+b":"a+b");
-        if(f && flock(fileno(f),LOCK_EX|LOCK_NB)!=0){fclose(f);f=nullptr;}
+        FILE* f=fopen(path.c_str(),existing?"r+b":"a+b");
+        if(f && flock(fileno(f),LOCK_EX|LOCK_NB)!=0){fclose(f);return;}
 #endif
-        if(!f)return;
+        if(!f){
+            if(resumeOnly && errno==ENOENT){
+                try{good=nativeShop();}catch(...){good=false;}
+            }
+            return;
+        }
         auto process=[&](){
             if(headerBytes){
                 uint32_t head[3]{};
@@ -169,6 +189,13 @@ struct Job {
             }
             if(expected!=SIZE_MAX && expected!=book->journal.size())return false;
             auto valid=book->journal.size()*sizeof(Record);
+            // Never append to an inactive sidecar, rewrite its .last pointer,
+            // or repair an interrupted inactive file just for opening a map.
+            auto noGameplay=[&]{
+                return !book->modeRevision && book->journal.size()==
+                    book->carried.size()+book->priorCount+(book->mapHost?1u:0u);
+            };
+            if(resumeOnly && (!book->enabled || noGameplay()))return nativeShop();
             if(size_t(len)!=valid){
                 // A partial last write was never acknowledged. Never skip a damaged full record.
                 if(fseek(f,0,SEEK_END))return false;
@@ -184,8 +211,7 @@ struct Job {
             }else if(!startMap(f,*book))return false;
             // MapInfo and the transfer prefix can already exist after a
             // crash. Only a map with no gameplay records starts unarmed.
-            if(hostId && !book->modeRevision && book->journal.size()==
-               book->carried.size()+book->priorCount+(book->mapHost?1u:0u)){
+            if(hostId && noGameplay()){
                 Record mode;mode.kind=SystemMode;mode.when=std::time(nullptr);
                 mode.seal(uint32_t(book->journal.size()+1));
                 if(fseek(f,0,SEEK_END) || !book->apply(mode) ||
@@ -229,8 +255,9 @@ struct Job {
         auto &j=**hold;j.run();j.done.store(true);return 0;
     }
 #endif
-    static std::shared_ptr<Job> launch(const Path& path,const Record& r={},valuation::Inputs inputs={},size_t expected=SIZE_MAX,Id hostId=0,const Path& profile={},size_t header=0,unsigned contract=0){
+    static std::shared_ptr<Job> launch(const Path& path,const Record& r={},valuation::Inputs inputs={},size_t expected=SIZE_MAX,Id hostId=0,const Path& profile={},size_t header=0,unsigned contract=0,MapOpen mode=MapOpen::Play){
         auto j=std::make_shared<Job>();
+        j->resumeOnly=mode==MapOpen::Play && hostId && !header && !contract && !r.serial;
         j->headerBytes=header;j->contractNumber=contract;j->path=path;j->profile=profile;j->hostId=hostId;j->row=r;j->specs=std::move(inputs);j->expected=expected;
 #ifdef _WIN32
         auto owned=new std::shared_ptr<Job>(j);

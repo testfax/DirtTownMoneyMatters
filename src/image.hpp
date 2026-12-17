@@ -86,6 +86,7 @@ struct Image {
         // section name or its total length (which may include padding).
         if(u32(pe+132)<4)return false;
         const auto tableStart=u32(pe+160),tableSize=u32(pe+164);
+        const auto codeStart=u32(pe+44),importStart=u32(pe+144);
         if(!tableStart || !tableSize || tableSize%12 || tableStart>=size || tableSize>size-tableStart)return false;
         Span sections[96]{};
         for(uint32_t i=0;i<count;i++){
@@ -98,14 +99,23 @@ struct Image {
                 if(!(flags&0x40000000) || (flags&0x20000000))return false;
                 pdata={tableStart,tableStart+tableSize};
             }
-            const char* name=(const char*)bytes+h;
-            Span* dst=nullptr;
-            if(!memcmp(name,".text\0",6))dst=&text;
-            if(!memcmp(name,".rdata\0",7))dst=&rodata;
-            if(!memcmp(name,".idata\0",7))dst=&imports;
-            if(!dst)continue;
-            if(*dst || !(flags&0x40000000) || (dst==&text)!=bool(flags&0x20000000))return false;
-            *dst={b,b+n};
+            // Linker section names are not an interface. Locate code and
+            // imports by the PE directories, then cross-check every function
+            // boundary below. Constants must be in readable immutable data.
+            if(!(flags&0x40000000))continue;
+            if(flags&0x20000000){
+                if(sections[i].contains(codeStart) && (flags&0x20))text=sections[i];
+                continue;
+            }
+            if(sections[i].contains(importStart,20))imports=sections[i];
+            if(!(flags&0x80000000) && (flags&0x40)){
+                constexpr char key[]="/owned.toml";
+                for(uint32_t j=b;j+sizeof key<=b+n;++j){
+                    if(bytes[j]!='/' || memcmp(bytes+j,key,sizeof key))continue;
+                    if(rodata)return false;
+                    rodata=sections[i];break;
+                }
+            }
         }
         if(!text || !rodata || !pdata || (pdata.end-pdata.begin)%12)return false;
         uint32_t prev=text.begin;
