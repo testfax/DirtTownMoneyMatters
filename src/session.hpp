@@ -1,0 +1,510 @@
+#pragma once
+#include "storage.hpp"
+#include <array>
+namespace money {
+constexpr int slots=64; // protocol ceiling, also bounded by the verified game roster
+constexpr uint8_t prefix[8]={0xe7,'D','T','M','M',1,0,1};
+enum Msg:uint32_t {Hello=1,Request,State,TipReport,AcceptRecovery};
+struct Message {
+    uint8_t signature[8]{};
+    Id epoch=0, nonce=0, request=0, user=0;
+    Cash quote=0;
+    Msg type=Hello;
+    uint32_t cursor=0,total=0,count=0;
+    Result result=None;
+    char name[64]{}, key[128]{};
+    Record rows[3]{};
+    size_t size()const{return offsetof(Message,rows)+count*sizeof(Record);}
+    Message(){memcpy(signature,prefix,8);}
+    bool valid(size_t n)const{
+        return !memcmp(signature,prefix,8) && nonce && count<=3 && n==size() && total<=capacity
+          && cursor<=capacity && clean(name) && clean(key) && validCash(quote) &&
+          ((type==State && epoch && user && cursor+count<=total && result<=Uncertain) ||
+           ((type==Hello || (type==AcceptRecovery && user && epoch && key[0] && !request && !quote && total &&
+                cursor>=total && (!strcmp(name,"respawn") || !strcmp(name,"despawn"))) || (type==TipReport && user && epoch && key[0] && !request && !quote && total) || (type==Request && epoch && request && key[0])) && !count && name[0]));
+    }
+};
+static_assert(sizeof(Message)<=1024);
+struct Peer {
+    Id id=0,nonce=0,request=0,lastSend=0,seen=0;
+    Result result=None;
+    uint32_t cursor=0,dispatched=0,confirmed=0,received=0,submitted=0;
+    Id confirmedAt=0;
+    // Revision zero is a valid armed map created before the switch.
+    uint32_t modeAck=UINT32_MAX;
+    Id modeAckAt=0;
+    bool dirty=false;
+};
+struct Task {Record row;int slot=0;Id nonce=0;bool delivery=false;};
+struct Session {
+    Id self=0,epoch=0,nonce=0,current=0,sent=0,lastReply=0,lastTry=0,serial=0;
+    uint32_t total=0,appliedRule=0,appliedMode=UINT32_MAX;
+    int advertisedMode=-1;
+    Id appliedAt=0;
+    // The previous session's saved count is not a live map verification.
+    Cash liveObjectives=0;
+    bool host=false,loaded=false,failure=false,profileSupported=false;
+    int local=0;
+    Path path;
+    size_t headerBytes=0;
+    unsigned contractNumber=0;
+    bool configurable()const{return host && contractNumber>=10000 && contractNumber<=99999;}
+    string name,notice;
+    Id noticeAt=0;
+    Catalog items;
+    valuation::Quotes automatic;
+    std::shared_ptr<Book> book=std::make_shared<Book>();
+    std::shared_ptr<Job> io;
+    std::deque<Task> todo;
+    Task writing{};
+    std::array<Peer,slots> peers{};
+    std::array<Id,slots> online{};
+    Message outgoing;
+    struct Report {string key;Id driver=0,at=0;};
+    std::array<Report,slots> reports{};
+    Id hostSeconds=0,clockAt=0,lastReport=0;
+    bool rescueSupported=false;
+    // All clients use the host's wall clock, never simulation time.
+    int64_t (*wallTime)()=[](){return int64_t(std::time(nullptr));};
+    int64_t now()const{
+        return !host && hostSeconds ? int64_t(hostSeconds+(current-clockAt)/1000) : wallTime();
+    }
+    bool pendingEvent(Kind k,Id id,const string& key={})const{
+        auto match=[&](const Record& r){return r.kind==k && id==r.user && (key.empty() || key==r.key);};
+        if(io && writing.row.serial && match(writing.row))return true;
+        for(const auto& t:todo)if(match(t.row))return true;
+        return false;
+    }
+    struct Recovery {
+        string key;
+        uint32_t serial=0;
+        Id epoch=0,submitted=0,lastSend=0;
+        bool despawn=false,checked=false;
+        const char* verb()const{return despawn?"despawn":"respawn";}
+    } recovery;
+    // During initial replay use the host's current mode, not an intermediate
+    // toggle from an older session. Do not expose a half-loaded active shop.
+    bool armed()const{return !host && advertisedMode>=0 && book->journal.size()<total
+        ? advertisedMode!=0 : book->enabled;}
+    bool accepting()const{return armed() && !pendingSetting(SystemMode);}
+    bool rescueActive()const{return armed() && book->feesActive();}
+    void modeChanged(){
+        recovery={};reports={};lastReport=0;appliedMode=UINT32_MAX;appliedRule=0;
+        liveObjectives=0;lastTry=0;
+        if(!book->enabled){sent=0;outgoing=Message{};}
+    }
+    const Record* incident()const{
+        if(!recovery.serial || recovery.epoch!=epoch || !rescueActive())return nullptr;
+        auto it=book->incidents.find(recovery.key);
+        return it!=book->incidents.end() && it->second.serial==recovery.serial?&it->second:nullptr;
+    }
+    bool acceptFee(Id id,const string& key,uint32_t incidentId,const char* action){
+        if(!host || !ready() || !accepting() || !rescueActive() || pendingSetting(RescueRule))return false;
+        auto it=book->incidents.find(key);
+        if(it==book->incidents.end() || it->second.kind!=Overturn || it->second.user!=id ||
+           it->second.serial!=incidentId || pendingEvent(Recovered,id,key) || pendingEvent(Penalty,id,key) ||
+           (strcmp(action,"respawn") && strcmp(action,"despawn")))return false;
+        Record r;r.kind=Penalty;r.request=incidentId;r.money=rescueFee;r.user=id;
+        return put(r.key,key) && put(r.name,action) && enqueue(r);
+    }
+    bool confirmRecovery(){
+        auto t=incident();
+        if(!ready() || !t || t->user!=self || t->kind!=Overturn || recovery.submitted ||
+           !recovery.checked || now()>=t->when+t->money)return false;
+        if(host && !acceptFee(self,recovery.key,recovery.serial,recovery.verb()))return false;
+        recovery.submitted=std::max<Id>(current,1);
+        return true;
+    }
+    bool startingFundsLocked(Id id)const{
+        auto it=book->people.find(id);
+        return it!=book->people.end() && it->second.purchased;
+    }
+    void tell(const string& s){notice=s;noticeAt=current;}
+    bool ready()const{return !failure && loaded && self && book->people.count(self) &&
+        (host || (epoch && book->journal.size()==total && current-lastReply<8000));}
+    void begin(bool owner,Id me,Id token,string who,int number,const Path& file,valuation::Inputs specs={},const Path& profile={}){
+        self=me;nonce=token;host=owner;epoch=owner?token:0;name=std::move(who);path=file;local=number;
+        online[local]=self;
+        if(owner){
+            if(path.empty() || !me){failure=true;return;}
+            io=Job::launch(path,{},std::move(specs),SIZE_MAX,me,profile,headerBytes,contractNumber);
+        }
+    }
+    void answer(const Task& t,Result result){
+        if(!t.row.request)return;
+        if(!t.slot){tell(reason(result));sent=0;return;}
+        Peer &p=peers[t.slot];
+        if(p.id==t.row.user && p.nonce==t.nonce && p.request==t.row.request){
+            p.result=result;p.dirty=true;
+        }
+    }
+    bool enqueue(const Record& r,int slot=0,Id peerNonce=0){
+        if(!host || failure || todo.size()>=128)return false;
+        // Enforce limits on new edits without invalidating historic ledgers,
+        // earnings or funds brought forward from an eligible map.
+        if(r.kind==SystemMode){
+            const auto at=now();
+            if(slot || !ready() || r.user || r.request || r.key[0] || r.name[0] || r.money<0 || r.money>1 ||
+               bool(r.money)==book->enabled || pendingSetting(SystemMode) || pendingSetting(RescueRule) || pendingSetting(Spawner) ||
+               (!r.money && at<book->rulesLockedUntil()))return false;
+        }else if(r.kind!=Join && !accepting())return false;
+        if(r.kind==Forward){
+            if(slot || !ready() || r.user || r.request || r.name[0] ||
+               r.money<0 || r.money>1 || pendingSetting(Forward))return false;
+            if(inContract()){
+                if(!configurable() || strcmp(r.key,contractForwardTag) || bool(r.money)==book->contractForward)return false;
+            }else if(r.key[0] || (r.money && (!profileSupported || !verifiedObjectives())))return false;
+        }
+        if(r.kind==FundingMultiplier && (slot || !configurable() || !ready() || r.user || r.request ||
+           r.key[0] || r.name[0] || r.money<minFunding || r.money>maxFunding ||
+           r.money==book->fundingTenths || pendingSetting(FundingMultiplier)))return false;
+        if(r.kind==Price && (r.money<0 || r.money>maxPrice))return false;
+        if(r.kind==Default || (r.kind==Start && (startingFundsLocked(r.user) || r.money<0 || r.money>openingFunds)))return false;
+        if(r.kind==RescueRule || r.kind==Spawner){
+            const auto at=now();
+            const bool rescue=r.kind==RescueRule;
+            const bool enabled=rescue?book->rescues:book->disableSpawner;
+            const auto left=rescue?book->rescueLockLeft(at):book->spawnerLockLeft(at);
+            if(slot || !ready() || r.user || r.request || r.key[0] || r.name[0] || r.money<0 || r.money>1 ||
+               (rescue && r.money && !rescueSupported) || bool(r.money)==enabled ||
+               pendingSetting(r.kind) || at<=0 || left)return false;
+            // Capture the instant of confirmation even if another save is in progress.
+            Record setting=r;setting.when=at;
+            if(setting.money)put(setting.name,ruleLockTag);
+            todo.push_back({setting});return true;
+        }
+        todo.push_back({r,slot,peerNonce,false});return true;
+    }
+    void identify(Id id,const string& who){
+        if(!host || !id || failure || who.empty())return;
+        const auto p=book->people.find(id);
+        if(p!=book->people.end() && (p->second.name==who || placeholder(who)))return;
+        Record r;r.user=id;r.kind=Join;
+        if(!put(r.name,who) || !clean(r.name))return;
+        // The host can see the connection before the first guest Hello.
+        // Upgrade a queued label, or queue a correction after an active
+        // flush. Never mutate an in-flight record or reopen the account.
+        for(auto& t:todo)if(t.row.kind==Join && t.row.user==id){
+            if(!placeholder(who))put(t.row.name,who);
+            return;
+        }
+        if(io && io->row.serial && writing.row.kind==Join && writing.row.user==id &&
+           (who==writing.row.name || placeholder(who)))return;
+        put(r.key,"opening");enqueue(r);
+    }
+    bool verifiedObjectives()const{
+        if(!armed() || !ready() || book->tasks()<=0)return false;
+        if(!host)return true;
+        auto pending=pendingSetting(Objectives);
+        return liveObjectives>0 && (!pending || pending->money>0);
+    }
+    bool inContract()const{return contractNumber || book->stage;}
+    bool forwardEnabled()const{return inContract()?book->contractForward:book->forward && verifiedObjectives();}
+    bool activeForwarding()const{return accepting() && forwardEnabled();}
+    bool edit(Kind k,Cash c,Id id=0,const string& key={}){
+        if(!host || !ready() || (k!=Start && k!=Price && k!=Spawner && k!=Forward && k!=RescueRule && k!=SystemMode && k!=FundingMultiplier))return false;
+        if(k==Start && (startingFundsLocked(id) || !book->people.count(id) || !key.empty() || c<0 || c>openingFunds))return false;
+        if(k==Forward && !key.empty())return false;
+        if(k==Price && (!items.count(key) || !items.at(key).available))return false;
+        Record r;r.kind=k;r.user=id;r.money=c;
+        if(k==Forward && configurable())return put(r.key,contractForwardTag) && enqueue(r);
+        if(k==Price)put(r.name,"host");
+        return put(r.key,key) && enqueue(r);
+    }
+    bool restoreAutomatic(const string& key){
+        auto it=items.find(key);
+        auto q=automatic.find(key);
+        if(!host || !ready() || it==items.end() || !it->second.autoPriced() || !it->second.available ||
+           q==automatic.end() || q->second.price<=0)return false;
+        Record r;r.kind=Price;r.money=q->second.price;put(r.name,"auto");
+        return put(r.key,key) && enqueue(r);
+    }
+    bool restoreGame(const string& key){
+        auto i=items.find(key);
+        if(!host || !ready() || i==items.end() || !i->second.available || i->second.autoPriced())return false;
+        Record r;r.kind=Price;r.money=i->second.defaultPrice();put(r.name,"game");
+        return put(r.key,key) && enqueue(r);
+    }
+    const Record* pendingSetting(Kind setting=Spawner)const{
+        if(!host)return nullptr;
+        if(io && io->row.serial && writing.row.kind==setting)return &writing.row;
+        for(const auto& task:todo)if(task.row.kind==setting)return &task.row;
+        return nullptr;
+    }
+    bool blockSpawner()const{
+        if(!armed())return false;
+        // Do not let a joining guest open the sheet before replaying the
+        // host's rule. A new map (no Spawner record) defaults to allowed.
+        if(!loaded || (!host && (!epoch || book->journal.size()!=total)))return true;
+        if(book->disableSpawner)return true;
+        auto pending=pendingSetting();
+        return pending && pending->money;
+    }
+    // Guests report the last rule applied in an actual frame. A receipt
+    // requires a current session, a synchronized ledger and the right state.
+    bool appliedFrame(bool blocked){
+        if(host || !ready() || blocked!=(armed() && book->disableSpawner))return false;
+        if(appliedMode!=book->modeRevision){appliedMode=book->modeRevision;lastTry=0;}
+        if(!armed() || !book->spawnerSerial)return false;
+        bool changed=appliedRule!=book->spawnerSerial;
+        appliedRule=book->spawnerSerial;appliedAt=current;
+        return changed;
+    }
+    bool modeConfirmed(int slot)const{
+        if(!host || slot<1 || slot>=slots || !online[slot] || pendingSetting(SystemMode))return false;
+        const auto& p=peers[slot];
+        return p.id==online[slot] && p.modeAck==book->modeRevision && current-p.modeAckAt<8000;
+    }
+    bool confirmed(int slot)const{
+        if(!host || !armed() || slot<1 || slot>=slots || !online[slot] || !book->spawnerSerial || pendingSetting())return false;
+        const auto& p=peers[slot];
+        return p.id==online[slot] && p.confirmed==book->spawnerSerial && current-p.confirmedAt<8000;
+    }
+    void dispatched(int slot,const Message& m,bool ok){
+        auto& p=peers[slot];
+        if(!ok){p.cursor=m.cursor;p.dirty=true;return;}
+        p.submitted=std::max(p.submitted,m.cursor+m.count);
+        for(unsigned j=0;j<m.count;j++)if(m.rows[j].serial==book->spawnerSerial)p.dispatched=m.rows[j].serial;
+    }
+    void resolve(Id id,bool delivered){
+        if(!host || !ready() || !book->held.count(id) || io || !todo.empty())return;
+        auto r=book->held.at(id);r.kind=delivered?Delivered:Cancel;enqueue(r);
+    }
+    void buy(const string& key,Cash quote){
+        if(!accepting()){tell("Money Matters is off or changing mode.");return;}
+        if(!ready() || sent){tell(reason(sent?Busy:Waiting));return;}
+        Record r;r.kind=Buy;r.money=quote;r.user=self;
+        if(!put(r.key,key)){tell(reason(Missing));return;}
+        do{sent=nonce+(++serial);}while(!sent || book->receipts.count({self,sent}));
+        r.request=sent;lastTry=0;
+        if(host){
+            if(!enqueue(r)){sent=0;tell(reason(Busy));}
+        }else{
+            outgoing=Message{};outgoing.type=Request;outgoing.quote=quote;outgoing.request=sent;
+            put(outgoing.key,key);
+        }
+    }
+    void fault(){
+        failure=true;tell(reason(Disk));todo.clear();sent=0;
+        for(auto &p:peers){p.result=Disk;p.dirty=true;}
+    }
+    // Advance only after the storage thread acknowledges a flush. A supply reserves
+    // its funds before the single host call. Unfinished deliveries stay reviewable.
+    template<class Deliver> void advance(Deliver deliver){
+        if(!host || failure)return;
+        if(io){
+            if(!io->done.load())return;
+            auto j=std::move(io);
+            if(!j->good){fault();return;}
+            if(!j->row.serial){
+                automatic.merge(j->automatic);
+                book=std::move(j->loaded);loaded=true;identify(self,name);
+                for(auto& peer:peers)peer.dirty=true;
+                if(j->skippedPrior)tell("Previous job unavailable. Starting with default funds and no previous purchases.");
+                if(j->recovered)tell("Recovered the last complete transaction");
+            }else{
+                if(!book->apply(j->row)){fault();return;}
+                if(j->row.kind==SystemMode)modeChanged();
+                for(auto& p:peers)p.dirty=true;
+                Task t=writing;auto& r=t.row;
+                if(r.kind==Reserve){
+                    bool ok=online[t.slot]==r.user && deliver(t.slot,r);
+                    r.kind=ok?Delivered:Cancel;
+                    t.delivery=true;todo.push_front(t);
+                }else if(r.kind==Buy || r.kind==Delivered || r.kind==Cancel){
+                    answer(t,r.kind==Cancel?NoRoom:Success);
+                }else if(r.kind==FundingMultiplier)tell("Funding multiplier saved");
+                else if(r.kind==SystemMode)tell(r.money?"Money Matters armed":"Money Matters off. Normal game rules restored.");
+                else if(r.kind==Spawner)tell(r.money?"F10 spawning disabled. Locked for 24 real-world hours.":"F10 restriction removed");
+                else if(r.kind==RescueRule)tell(r.money?"Rescue fees enabled. Locked for 24 real-world hours.":"Rescue fees disabled");
+                else if(r.kind==Forward)tell(r.money?"Forwarding enabled for all players":"Forwarding disabled");
+                else if(r.kind==Price || r.kind==Default || r.kind==Start)tell("Changes saved");
+            }
+        }
+        if(!loaded)return;
+        while(!todo.empty()){
+            Task t=todo.front();todo.pop_front();
+            auto& r=t.row;
+            if(r.kind==Forward && !r.key[0] && r.money && (!verifiedObjectives() || !profileSupported)){
+                tell("Forwarding unavailable until objectives are verified.");
+                continue;
+            }
+            if(r.kind==Join && !strcmp(r.key,"opening")){
+                auto account=book->people.find(r.user);
+                if(account!=book->people.end()){
+                    if(placeholder(r.name) || account->second.name==r.name)continue;
+                    put(r.key,"name");r.money=0;
+                }else{
+                    auto found=book->carried.find(r.user);
+                    r.money=found!=book->carried.end()?found->second:openingFunds;
+                }
+            }
+            if(r.kind==Buy){
+                if(online[t.slot]!=r.user || (t.slot && peers[t.slot].nonce!=t.nonce)){answer(t,Denied);continue;}
+                auto result=order(*book,items,r);
+                if(result!=Success){answer(t,result);continue;}
+                if(r.kind==Buy && headerBytes && contractNumber && !book->unlockInfo.count(r.key)){
+                    // Store one description per distinct item before its first
+                    // committed purchase. Revalidate the order after the flush.
+                    auto& item=items.at(r.key);
+                    auto title=item.title.empty()?string(r.key):item.title;
+                    for(auto& c:title)if((unsigned char)c<32 || c==127)c=' ';
+                    if(title.size()>=sizeof r.name){
+                        size_t end=sizeof r.name-1;
+                        while(end && (title[end]&0xc0)==0x80)--end;
+                        title.resize(end);
+                    }
+                    Record details;details.kind=UnlockInfo;details.request=Id(item.group);
+                    put(details.key,r.key);put(details.name,title);
+                    todo.push_front(t);t=Task{details};
+                }
+            }
+            if((r.kind!=Overturn && r.kind!=RescueRule && r.kind!=Spawner) || !r.when)r.when=now();
+            r.seal(uint32_t(book->journal.size()+1));
+            // A purchase queued ahead of a host edit may have completed
+            // while the editor was open. Check again before saving the edit.
+            if(r.kind==Start && startingFundsLocked(r.user)){
+                tell("This player made their first purchase. Starting funds cannot be edited.");
+                continue;
+            }
+            if(!book->accepts(r)){
+                if(t.delivery || book->journal.size()>=capacity){fault();return;}
+                if(r.request)answer(t,Denied);
+                else tell("Change refused. Check the amount and existing spending.");
+                continue;
+            }
+            writing=t;io=Job::launch(path,r,{},SIZE_MAX,0,{},headerBytes,contractNumber);break;
+        }
+    }
+    void fromGuest(int slot,Id authenticated,const Message& m){
+        if(!host || slot<1 || slot>=slots || !authenticated || authenticated!=online[slot] ||
+           authenticated==self || m.type==State || !m.valid(m.size()))return;
+        auto& p=peers[slot];
+        if(m.type==AcceptRecovery){
+            if(m.epoch==epoch && authenticated==m.user && p.id==authenticated && p.nonce==m.nonce &&
+               m.cursor<=book->journal.size()){
+                p.seen=current;p.cursor=m.cursor;p.dirty=true;
+                acceptFee(authenticated,m.key,m.total,m.name);
+            }
+            return;
+        }
+        if(m.type==TipReport){
+            // A report is a hint about the sender only. The host must verify
+            // the seat, machine identity and live chassis before any fee.
+            if(accepting() && rescueActive() && m.total==book->rescueRevision && m.epoch==epoch && m.user==authenticated &&
+               p.id==authenticated && p.nonce==m.nonce && book->people.count(authenticated))
+                reports[slot]={m.key,authenticated,current};
+            return;
+        }
+        // Old clients leave Hello.key empty. Never credit a bare cursor, a
+        // purchase request, or a receipt from an earlier join or map.
+        bool receipt=m.type==Hello && m.key[0];
+        if(receipt && (m.epoch!=epoch || m.user!=authenticated || p.id!=authenticated || p.nonce!=m.nonce))return;
+        const bool connecting=p.id!=authenticated || p.nonce!=m.nonce;
+        if(connecting){
+            // A restarted host asks a guest with an obsolete purchase to resync.
+            if(m.type!=Hello && m.epoch==epoch)return;
+            p={};p.id=authenticated;p.nonce=m.nonce;
+        }
+        // Steam may supply the local name only after the first handshake.
+        // A Hello can label only its own connection, never an ID it names.
+        if(m.type==Hello && (connecting || m.epoch==epoch) && (!m.user || m.user==authenticated))
+            identify(authenticated,m.name);
+        p.seen=current;
+        p.cursor=m.epoch==epoch && m.cursor<=book->journal.size()?m.cursor:0;
+        p.dirty=true;
+        if(p.cursor<=p.submitted)p.received=std::max(p.received,p.cursor);
+        auto revision=book->spawnerSerial;
+        if(revision && p.cursor>=revision && p.dispatched!=revision)p.cursor=revision-1;
+        // Only a matching, connected guest can acknowledge an applied mode.
+        // Hello has no purchase amount, so its spare quote field echoes the
+        // revision and the actual on/off bit after a guest frame.
+        if(m.type==Hello && m.epoch==epoch && m.user==authenticated && m.cursor &&
+           m.cursor>=book->modeRevision && m.cursor<=p.submitted && m.quote==Cash(book->modeRevision)*2+book->enabled){
+            p.modeAck=book->modeRevision;p.modeAckAt=current;
+        }
+        if(armed() && receipt && revision && p.cursor>=revision && m.total==revision &&
+           !strcmp(m.key,book->disableSpawner?"F10.blocked":"F10.allowed")){
+            p.confirmed=revision;p.confirmedAt=current;
+        }
+        if(m.type==Request && m.epoch==epoch && p.request!=m.request){
+            if(p.result==Waiting)return;
+            p.request=m.request;
+            Record r;r.user=p.id;r.kind=Buy;r.request=m.request;r.money=m.quote;put(r.key,m.key);
+            p.result=failure?Disk:(!accepting() || m.cursor<book->modeRevision)?Denied:
+                (!ready() || !enqueue(r,slot,m.nonce)?Busy:Waiting);
+        }
+    }
+    bool forGuest(int slot,Message& m){
+        if(!host || slot<1 || slot>=slots || (!loaded && !failure))return false;
+        auto &p=peers[slot];
+        if(!p.id || online[slot]!=p.id || current-p.seen>8000)return false;
+        if(!p.dirty && p.cursor>=book->journal.size() && current-p.lastSend<2500)return false;
+        m=Message{};m.type=State;m.quote=now();m.nonce=p.nonce;m.epoch=epoch;m.user=p.id;
+        put(m.key,book->enabled?"MM.armed":"MM.off");
+        m.result=failure?Disk:p.result;m.request=p.request;
+        m.total=uint32_t(book->journal.size());m.cursor=std::min(m.total,p.cursor);
+        m.count=std::min(3u,m.total-m.cursor);
+        for(uint32_t i=0;i<m.count;i++)m.rows[i]=book->journal[m.cursor+i];
+        p.cursor=m.cursor+m.count;p.lastSend=current;p.dirty=false;
+        return true;
+    }
+    bool forHost(Message& m){
+        if(!host && recovery.submitted && ready() && current-recovery.submitted<8000 &&
+           (!recovery.lastSend || current-recovery.lastSend>=650) && (!lastTry || current-lastTry>=60)){
+            auto tip=incident();
+            if(tip && tip->kind==Overturn && tip->user==self){
+                m=Message{};m.type=AcceptRecovery;m.nonce=nonce;m.user=self;m.epoch=epoch;
+                m.total=tip->serial;m.cursor=uint32_t(book->journal.size());
+                put(m.name,recovery.verb());put(m.key,recovery.key);
+                recovery.lastSend=lastTry=current;return true;
+            }
+        }
+        if(!host && !sent && ready() && rescueActive() && !reports[local].key.empty() && current-reports[local].at<=2500){
+            auto& report=reports[local];
+            if(!book->incidents.count(report.key) && (!lastReport || current-lastReport>=500) && (!lastTry || current-lastTry>=50)){
+                m=Message{};m.type=TipReport;m.nonce=nonce;m.user=self;m.epoch=epoch;
+                m.total=book->rescueRevision;put(m.name,name);put(m.key,report.key);
+                lastReport=current;return true;
+            }
+        }
+        if(host || failure || !nonce || (lastReport && current-lastReport<50) || (lastTry && current-lastTry<(sent?1100:1800)))return false;
+        m=sent?outgoing:Message{};m.epoch=epoch;m.nonce=nonce;
+        if(!sent && epoch)m.user=self;
+        if(!sent && ready() && appliedMode==book->modeRevision)
+            m.quote=Cash(appliedMode)*2+armed();
+        m.cursor=uint32_t(book->journal.size());put(m.name,name);
+        // Use spare fields of the existing Hello, without changing the wire
+        // size or interfering with a queued purchase.
+        if(!sent && ready() && armed() && appliedRule && appliedRule==book->spawnerSerial && current-appliedAt<2500){
+            m.user=self;m.total=appliedRule;
+            put(m.key,book->disableSpawner?"F10.blocked":"F10.allowed");
+        }
+        lastTry=current;return true;
+    }
+    void fromHost(const Message& m){
+        if(host || m.type!=State || m.nonce!=nonce || !m.valid(m.size()))return;
+        if(m.result==Disk){fault();return;}
+        if(epoch!=m.epoch){
+            if(m.cursor){lastTry=0;sent=0;return;}
+            if(sent)tell("Host session changed. Check Purchased Items before buying again.");
+            book=std::make_shared<Book>();epoch=m.epoch;sent=0;loaded=false;appliedRule=0;appliedAt=0;
+            recovery={};reports={};advertisedMode=-1;appliedMode=UINT32_MAX;hostSeconds=0;self=m.user;online[local]=self;total=0;
+        }
+        if(m.user!=self || m.cursor>book->journal.size()){lastTry=0;return;}
+        if(m.total>=total)advertisedMode=!strcmp(m.key,"MM.off")?0:!strcmp(m.key,"MM.armed")?1:-1;
+        for(uint32_t j=0;j<m.count;j++){
+            auto &r=m.rows[j];
+            if(j+m.cursor<book->journal.size()){
+                if(memcmp(&book->journal[j+m.cursor],&r,sizeof r)){fault();return;}
+            }else if(!book->replay(r)){fault();return;}
+            else if(r.kind==SystemMode)modeChanged();
+        }
+        if(m.quote>0){hostSeconds=m.quote;clockAt=current;}
+        total=std::max(total,m.total);lastReply=current;loaded=true;
+        if(sent && sent==m.request && m.result!=Waiting && m.result!=None && book->journal.size()==total){
+            tell(reason(m.result));sent=0;
+        }
+    }
+};
+}
