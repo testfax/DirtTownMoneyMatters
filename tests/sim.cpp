@@ -71,6 +71,65 @@ int main(){
     auto folder=std::filesystem::temp_directory_path()/("money-test-"+std::to_string(std::random_device{}()));
     assert(std::filesystem::create_directories(folder));
     {
+        // Currency is integer cents. Apply the bonus to the unrounded
+        // share and match the native task label to the journal.
+        constexpr Cash reward=25000000;
+        assert(Session::jobShare(reward,1,10)==27500000);
+        assert(Session::jobShare(reward,2,10)==13750000);
+        assert(Session::jobShare(reward,3,10)==9166667);
+        assert(Session::jobShare(reward,4,10)==6875000);
+        assert(Session::jobShare(reward,8,50)==17187500);
+        assert(Session::jobShare(1,4,10)==0 && !Session::jobShare(reward,0,10));
+        assert(ui::jobPayoutHint(1,10)=="Solo payout = job reward + 10%");
+        assert(ui::jobPayoutHint(4,10)=="Payout per player = (job reward / 4 players) + 10%");
+        assert(ui::jobPayoutHint(4,23)=="Payout per player = (job reward x 2.30 / 4 players) + 10%");
+        auto path=folder/"job-reward";
+        auto h=make(path,0,42,"Host",610);
+        auto a=make({},1,61,"Alex",611);
+        auto b=make({},2,62,"Bea",612);
+        auto c=make({},3,63,"Chris",613);
+        hi(h,a,1,61);hi(h,b,2,62);hi(h,c,3,63);hi(h,a,1,61);
+        assert(h.payoutCrew().count==4 && a.hostPlayerCount==4);
+        h.online[4]=61;h.peers[4]=h.peers[1]; // duplicate identity
+        h.online[5]=999; // terrain loading
+        assert(h.payoutCrew().count==4);
+        h.online[4]=0;h.peers[4]={};
+        h.collectIncome(0,0);
+        h.collectIncome(reward,10000); // first sale was already split by Dirt Town
+        assert(h.todo.size()==4);
+        h.online[3]=0; // departure during disk flush cannot take away the share
+        flush(h);
+        for(Id id:{42,61,62,63}){
+            assert(h.book->balance(id)==openingFunds+6885000);
+            assert(h.book->people.at(id).accrued==6885000);
+        }
+        hi(h,a,1,61);
+        assert(a.hostPlayerCount==3 && a.book->balance(61)==openingFunds+6885000);
+        Message back,away;
+        h.online[3]=63;
+        assert(h.forGuest(1,back) && !back.count && back.playerCount==4);
+        h.dispatched(1,back,true);
+        h.online[3]=0;
+        assert(h.forGuest(1,away) && !away.count && away.playerCount==3);
+        h.dispatched(1,away,true);
+        a.fromHost(away);a.fromHost(back);
+        a.current+=105;a.refreshRoster=true;
+        Message ping;
+        assert(a.forHost(ping) && ping.type==Hello && !a.refreshRoster);
+        assert(a.hostPlayerCount==3);
+        back.playerCount=slots+1;assert(!back.valid(back.size()));
+        h.online[3]=63;h.peers[3]={}; // returning name without a current handshake
+        assert(h.payoutCrew().count==3);
+        h.collectIncome(2*reward,10000);flush(h);
+        h.collectIncome(2*reward,10000);flush(h);
+        for(Id id:{42,61,62})assert(h.book->balance(id)==openingFunds+6885000+9166667);
+        assert(h.book->balance(63)==openingFunds+6885000);
+        auto replay=make(path,0,42,"Host",620);
+        assert(replay.payoutCrew().count==1 && replay.book->balance(61)==h.book->balance(61));
+        replay.collectIncome(2*reward,10000);assert(replay.todo.empty());
+        puts("PASS equal job shares, 10% bonus, sale isolation, roster changes without transactions, delayed counts and exact replay.");
+    }
+    {
         auto h=make(folder/"version-host",0,42,"Host",101);
         auto other=make({},1,56,"Player",102);
         hi(h,other,1,56);
@@ -296,6 +355,44 @@ int main(){
         puts("PASS the first purchase of any item locks starting funds. Further purchases work. Legacy edits, F10, deliveries, attachments and trailers passed.");
     }
     {
+        static int64_t t=1797508800;
+        const auto start=t;
+        auto file=folder/"attached";
+        auto h=make(file,0,42,"Host",830),c=make({},1,61,"Guest",831);
+        h.wallTime=[](){return t;};
+        assert(!h.blockQuickChange() && !h.edit(AttachmentRule,1) && !c.blockQuickChange());
+        // Put the toggle beyond the first three-row network packet.
+        for(int i=0;i<5;++i){assert(h.edit(Price,100000+i,0,"loader"));flush(h);}
+        h.attachmentSupported=true;
+        assert(h.edit(AttachmentRule,1) && h.blockQuickChange());
+        assert(!h.edit(AttachmentRule,1) && !h.edit(AttachmentRule,0) && !h.edit(SystemMode,0));
+        t+=5;flush(h);
+        Message hello,part;
+        c.current=h.current+=2222;h.online[1]=61;
+        assert(c.forHost(hello));h.fromGuest(1,61,hello);flush(h);
+        assert(!c.blockQuickChange() && h.forGuest(1,part) && part.count<part.total);
+        h.dispatched(1,part,true);c.fromHost(part);
+        assert(!c.ready() && !c.book->attached && c.blockQuickChange());
+        hi(h,c,1,61);
+        const auto until=start+ruleLockSeconds;
+        assert(h.book->attachmentUnlockAt==until && c.book->attachmentUnlockAt==until);
+        assert(h.blockQuickChange() && c.blockQuickChange() && !c.edit(AttachmentRule,0));
+        assert(!h.blockSpawner() && !h.rescueActive() && !h.edit(SystemMode,0));
+        auto other=make(folder/"separate-contract",0,42,"Host",832);
+        assert(!other.blockQuickChange() && !other.book->rulesLockedUntil());
+        auto back=make(file,0,42,"Host",833),late=make({},2,63,"Late",834);
+        back.attachmentSupported=true;back.wallTime=h.wallTime;
+        t=until-1;hi(back,late,2,63);
+        assert(back.blockQuickChange() && late.blockQuickChange() && !back.edit(AttachmentRule,0));
+        assert(back.edit(Spawner,1));flush(back);
+        t=until;
+        assert(back.blockQuickChange() && back.edit(AttachmentRule,0) && back.blockQuickChange());
+        flush(back);hi(back,late,2,63);
+        assert(!back.blockQuickChange() && !late.blockQuickChange() && !back.book->attachmentUnlockAt);
+        assert(back.blockSpawner() && !back.edit(Spawner,0) && !back.edit(SystemMode,0));
+        puts("PASS attachment rule, pending save, host clock, late join, restart, separate ledger and independent 24-hour locks.");
+    }
+    {
         static int64_t simulatedUTC=1797508800;
         constexpr int64_t day=86400;
         const auto start=simulatedUTC;
@@ -444,6 +541,104 @@ int main(){
     }
 
     {
+        auto h=make(folder/"contact.save.DirtTownMoneyMatters",0,42,"Chris",765);
+        h.rescueSupported=true;assert(h.edit(RescueRule,1));flush(h);
+        static int64_t clock=2000000000;
+        h.wallTime=[](){return clock;};
+        auto& cases=h.book->incidents;
+        auto funds=h.book->balance(42);
+        RescueWatch watch;watch.resetIfNeeded(h);
+        Condition reading;reading.point={12,34,true};reading.spinning=true;
+        auto poll=[&](int contact,int total,int n=1){
+            reading.grounded=contact;reading.wheels=total;
+            while(n--){
+                h.current+=250;
+                watch.observe(h,"loader_9",1,0,42,20000,reading);
+                flush(h);
+            }
+        };
+        // A pre-update timer with all wheels down, now past its deadline.
+        Record saved;saved.kind=Overturn;saved.user=42;saved.money=900;saved.when=clock-901;
+        put(saved.key,"loader_9");put(saved.name,"stuck 1200 3400 4 4");
+        assert(h.enqueue(saved));flush(h);assert(cases.size()==1);
+        poll(4,4);assert(cases.size()==1 && h.book->balance(42)==funds);
+        poll(4,4);assert(cases.empty() && h.book->balance(42)==funds);
+        poll(4,4,20);assert(cases.empty());
+        poll(3,4,12);assert(cases.empty());poll(3,4);
+        assert(cases.size()==1 && cases.begin()->second.when==clock+15);
+        clock+=916;
+        poll(-1,0,4);poll(2,6,4);assert(cases.size()==1 && h.book->balance(42)==funds);
+        reading.point.x+=3;poll(-1,0);assert(cases.empty() && h.book->balance(42)==funds);
+        poll(2,4,14);assert(cases.size()==1);
+        clock+=916;poll(2,4,3);
+        assert(h.book->balance(42)==funds-rescueFee);
+        std::cout<<"PASS: supported old warning clears free, missing contacts cannot bill, verified stranding charges once.\n";
+    }
+    {
+        auto file=folder/"flood.save.DirtTownMoneyMatters";
+        auto h=make(file,0,42,"Chris",800),c=make({},1,89,"Alex",801);
+        h.rescueSupported=true;assert(h.edit(RescueRule,1));flush(h);hi(h,c,1,89);
+        RescueWatch watch,guest;watch.resetIfNeeded(h);guest.resetIfNeeded(c);
+        Condition dry,wet,unknown;
+        wet.flooded=true;unknown.engineKnown=false;
+        string key="loader_9";
+        auto& cases=h.book->incidents;
+        // No first sight charge for a vehicle someone found underwater.
+        watch.observe(h,key,NAN,1,89,200001,wet);
+        watch.observe(h,key,1,1,89,200001,wet);
+        assert(h.todo.empty());
+        watch.observe(h,key,NAN,1,89,200001,dry);
+        guest.observe(c,key,NAN,1,89,0,dry);
+        c.current=h.current+=250;
+        guest.observe(c,key,NAN,1,89,0,wet);
+        Message report;assert(c.forHost(report) && report.type==TipReport);
+        // A guest may exit during replication. Neither the guest report
+        // nor a missing reading by itself can start the host's timer.
+        h.fromGuest(1,89,report);assert(h.todo.empty());
+        watch.observe(h,key,NAN,-1,0,200001,unknown);assert(h.todo.empty());
+        watch.observe(h,key,NAN,-1,0,200001,wet);flush(h);
+        auto first=cases.at(key);
+        assert(first.money==1800 && first.user==89 && !strcmp(first.name,"flooded"));
+        hi(h,c,1,89);assert(c.book->incidents.at(key).serial==first.serial);
+        watch.observe(h,key,0,0,42,200001,wet);
+        watch.observe(h,key,0,0,42,200001,dry);
+        watch.observe(h,key,NAN,-1,0,200001,dry);
+        assert(h.todo.empty() && cases.at(key).serial==first.serial);
+        watch.observe(h,key,1,-1,0,200001,dry);flush(h);
+        assert(cases.empty() && h.book->balance(89)==openingFunds);
+        // Opposite order. Righting a tipped vehicle does not cancel the
+        // remaining flood, or create a second timer when it tips again.
+        watch.observe(h,key,1,1,89,200000,dry);
+        watch.observe(h,key,0,1,89,200000,dry);flush(h);
+        auto original=cases.at(key);
+        watch.observe(h,key,1,-1,0,200000,wet);
+        watch.observe(h,key,1,-1,0,200000,unknown);
+        assert(h.todo.empty() && cases.at(key).serial==original.serial);
+        watch.observe(h,key,1,-1,0,200000,dry);flush(h);assert(cases.empty());
+        watch.observe(h,key,1,1,89,200000,dry);
+        watch.observe(h,key,1,1,89,200000,wet);flush(h);
+        auto saved=cases.at(key);
+        assert(saved.money==900 && saved.user==89 && !strcmp(saved.name,"flooded"));
+        auto back=make(file,0,42,"Chris",802);
+        watch.resetIfNeeded(back);
+        static int64_t clock;
+        clock=saved.when+899;back.wallTime=[](){return clock;};
+        watch.observe(back,key,NAN,-1,0,0,wet);assert(back.todo.empty());
+        ++clock;
+        watch.observe(back,key,1,-1,0,0,unknown);assert(back.todo.empty());
+        watch.observe(back,key,NAN,-1,0,0,wet);
+        watch.observe(back,key,0,-1,0,0,wet);assert(back.todo.size()==1);
+        flush(back);
+        assert(back.book->incidents.at(key).kind==Penalty && back.book->balance(89)==openingFunds-rescueFee);
+        assert(back.book->balance(42)==openingFunds);
+        watch.observe(back,key,NAN,0,42,0,wet);assert(back.todo.empty());
+        watch.observe(back,key,1,-1,0,0,dry);flush(back);
+        auto final=make(file,0,42,"Chris",803);
+        assert(final.book->incidents.empty() && final.book->balance(89)==openingFunds-rescueFee);
+        puts("PASS independent flooding, guest exit, recovery, mixed hazards, restart and single fee at expiry.");
+    }
+
+    {
         auto file=folder/"voluntary.save.DirtTownMoneyMatters";
         auto h=make(file,0,42,"Chris",700),c=make({},8,89,"Alex",701);
         h.rescueSupported=true;assert(h.edit(RescueRule,1));flush(h);hi(h,c,8,89);
@@ -496,6 +691,7 @@ int main(){
         saved.when=h.now()-910;
         watch.observe(h,key,0,-1,0,18000);assert(h.todo.size()==1);flush(h);
         assert(h.book->balance(89)==openingFunds-2*rescueFee);
+        assert(h.book->poolActivity.empty() && c.book->poolActivity.empty());
         std::cout<<"PASS: voluntary recovery in slot 8, identity, nonce, old timer, duplicate, timeout race, recovery and restart.\n";
     }
     auto a=folder/"a.save.DirtTownMoneyMatters",b=folder/"b.save.DirtTownMoneyMatters";

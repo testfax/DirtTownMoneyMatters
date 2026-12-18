@@ -26,7 +26,63 @@ int main(){
         ui::regroup(d,"2.300.000,25",false,true,european);
         assert(string(input)=="200.000,25" && d.CursorPos==1);
     }
-    Session s;s.contractNumber=12345;s.rescueSupported=true;s.host=true;s.loaded=true;s.self=1;s.current=20000;
+    {
+        Session g;g.host=g.loaded=true;g.self=7;g.book->enabled=true;
+        g.book->people[7].name="Driver";g.drivenLease=3;
+        auto& hire=g.book->leases[3];
+        hire.instance="rental";hire.model="hauler";
+        ui::View v;v.jobsSpacing=true;v.mono=reg;
+        assert(v.timerLabel(&rentalCompanies[0],42,9256*rentalHz)=="IRONHORN  /  #42  2:34:16");
+        assert(v.timerLabel(&rentalCompanies[1],105,300*rentalHz)=="BLACKRIDGE  /  #105  0:05:00");
+        assert(v.timerLabel(&rentalCompanies[2],93827,1)=="REDSTONE  /  #93827  0:00:01");
+        for(auto size:{ImVec2{480,320},ImVec2{1024,768},ImVec2{1280,720},ImVec2{1920,1080},
+                       ImVec2{2560,1440},ImVec2{3440,1440},ImVec2{3840,2160}}){
+            io.DisplaySize=size;
+            for(auto scale:{.75f,1.f,1.25f,2.f})for(auto& company:rentalCompanies){
+                if(company.empty())continue;
+                hire.company=&company;
+                for(auto time:{300u,301u,10800u}){
+                    hire.ticks=time*rentalHz;
+                    ImGui::NewFrame();
+                    ImGui::SetNextWindowPos({size.x-16,16},ImGuiCond_Always,{1,0});
+                    auto& n=ctx->NextWindowData;
+                    v.reserveTimer(g,size,scale,n);
+                    auto box=v.timerLayout(size,scale);
+                    assert(n.PosVal.x==size.x-16 && n.PosVal.y==16+box.height()+box.gap);
+                    n.ClearFlags();
+                    auto d=ImGui::GetForegroundDrawList();
+                    auto limit=v.drivingTime(g,size,scale);
+                    auto text=string(company.tab)+"  /  #3  "+v.duration(hire.ticks);
+                    float width=std::ceil(reg->CalcTextSizeA(box.font,FLT_MAX,0,text.c_str()).x);
+                    assert(limit==std::floor(size.x-16-width-2*box.padX)-box.gap);
+                    assert(limit>0 && limit<size.x-16 && !d->VtxBuffer.empty());
+                    float right=0,bottom=0;
+                    bool label=false;
+                    for(auto& vertex:d->VtxBuffer){
+                        auto p=vertex.pos;
+                        right=std::max(right,p.x);bottom=std::max(bottom,p.y);
+                        assert(p.x>=limit && p.y>=15 && p.y<n.PosVal.y && p.y<size.y*.25f);
+                        if(vertex.col==(time<=300?IM_COL32(255,162,85,255):IM_COL32_WHITE))label=true;
+                    }
+                    assert(label && std::abs(right-(size.x-16))<=1 && bottom<=n.PosVal.y-box.gap+1);
+                    ImGui::Render();
+                }
+            }
+            ImGui::NewFrame();
+            g.drivenLease=0;
+            ImGui::SetNextWindowPos({size.x-12,12},ImGuiCond_Always,{1,0});
+            auto& n=ctx->NextWindowData;
+            v.reserveTimer(g,size,1,n);assert(n.PosVal.y==12);
+            n.ClearFlags();
+            assert(v.drivingTime(g,size,1)==size.x && ImGui::GetForegroundDrawList()->VtxBuffer.empty());
+            g.drivenLease=3;
+            auto right=v.drivingTime(g,size,1);
+            assert(right>0 && right<size.x && !ImGui::GetForegroundDrawList()->VtxBuffer.empty());
+            ImGui::Render();
+        }
+        puts("PASS company, lease number and timer above Jobs at seven resolutions, four scales, all fleets, urgency color, unpinned Jobs and exit.");
+    }
+    Session s;s.contractNumber=12345;s.rescueSupported=s.attachmentSupported=true;s.host=true;s.loaded=true;s.self=1;s.current=20000;
     s.items.emplace("loader",Item{"loader","Loader",5100000,Category::Vehicles});
     s.items.emplace("pipe",Item{"pipe","Pipe",125015,Category::Materials});
     s.items.emplace("truck",Item{"truck","Dump truck",7000000,Category::Vehicles});
@@ -95,9 +151,10 @@ int main(){
         }
     }
     std::cout<<"PASS: Escape paper on prices, funding, rules, funds and history. Game colors restored.\n";
+    for(auto rule:{RescueRule,AttachmentRule})
     for(auto size:{ImVec2(1600,1000),ImVec2(1280,720),ImVec2(1920,1080),ImVec2(3840,2160),ImVec2(1024,768)}){
         io.DisplaySize=size;
-        ui::View v;v.admin=v.rules=v.ruleWarning=true;v.warningEpoch=s.epoch;v.warningContract=s.contractNumber;
+        ui::View v;v.warningRule=rule;v.admin=v.rules=v.ruleWarning=true;v.warningEpoch=s.epoch;v.warningContract=s.contractNumber;
         auto render=[&](){
             ImGui::NewFrame();v.frame(s,false,size.y/1080.f,reg,bold,draw);ImGui::Render();
         };
@@ -110,7 +167,40 @@ int main(){
         v.admin=v.rules=false;render();
         assert(ctx->OpenPopupStack.empty() && !v.ruleWarning && s.todo.empty());
     }
-    std::cout<<"PASS: rescue confirmation fits without scrolling at five resolutions.\n";
+    std::cout<<"PASS: rescue and attachment confirmations fit without scrolling at five resolutions.\n";
+    for(auto size:{ImVec2(640,480),ImVec2(1280,720),ImVec2(1920,1080),ImVec2(3840,2160),ImVec2(1024,768)}){
+        io.DisplaySize=size;
+        ui::View v;
+        v.kickedForMissingMod("Jordan",s.current);
+        v.kickedForMissingMod("Casey",s.current+100);
+        v.kickedForMissingMod(string(63,'M'),s.current+200);
+        assert(v.kickNotices.size()==1 && v.kickNotices.front().text.starts_with("Jordan, Casey and "));
+        auto render=[&](bool visible){
+            ImGui::NewFrame();
+            v.frame(s,false,size.y/1080.f,reg,bold,draw);
+            auto& verts=ImGui::GetForegroundDrawList()->VtxBuffer;
+            if(visible){
+                assert(verts.Size>8);
+                auto a=verts[0].pos,b=verts[2].pos;
+                assert(a.y>0 && a.y<size.y*.05f && a.x>0 && b.x<size.x && b.y<size.y);
+                assert(fabsf(a.x+b.x-size.x)<2);
+                for(int i=0;i<verts.Size;i++){
+                    assert(verts[i].col==(i<4?IM_COL32_BLACK:IM_COL32_WHITE));
+                    assert(verts[i].pos.x>=a.x && verts[i].pos.x<=b.x && verts[i].pos.y>=a.y && verts[i].pos.y<=b.y);
+                }
+            }else assert(verts.empty());
+            ImGui::Render();
+        };
+        auto old=s.current;s.current+=200;render(true);
+        s.current+=1400;v.kickedForMissingMod("Taylor",s.current);render(true);
+        assert(v.kickNotices.size()==2);
+        s.current+=3600;render(true);
+        assert(v.kickNotices.size()==1 && v.kickNotices.front().text.starts_with("Taylor was kicked"));
+        s.current+=5000;render(false);
+        v.kickedForMissingMod("Taylor",s.current);s.host=false;render(false);
+        s.current=old;s.host=true;
+    }
+    puts("PASS host-only black banner, white text, long names, grouping and five-second expiry at five resolutions.");
     io.DisplaySize={1920,1080};
     ui::View interactive;
     auto frame=[&](bool station){
@@ -194,6 +284,34 @@ int main(){
     commitF10(false);
     assert(!s.blockSpawner());s.rescueSupported=true;
     puts("PASS F10 popup, cancel, contract switch, no rescue dependency, 24-hour lock and exact expiry.");
+    auto attachedWarning=[&](){
+        click(417,411,false);frame(false);
+        auto w=ImGui::FindWindowByName(ui::View::warningId);
+        assert(w && w->Active && interactive.ruleWarning && interactive.warningRule==AttachmentRule);
+        assert(!s.blockQuickChange() && s.todo.empty());
+        return w;
+    };
+    auto commitAttached=[&](bool on){
+        assert(s.todo.size()==1 && s.todo.front().row.kind==AttachmentRule && s.todo.front().row.money==on);
+        assert(s.blockQuickChange());
+        auto r=s.todo.front().row;r.seal(s.book->journal.size()+1);
+        assert(s.book->apply(r));s.todo.clear();frame(false);frame(false);
+        assert(!s.blockSpawner() && !s.book->rescues && s.blockQuickChange()==on);
+    };
+    s.attachmentSupported=false;frame(false);click(417,411,false);
+    assert(!interactive.ruleWarning && s.todo.empty());
+    s.attachmentSupported=true;frame(false);
+    auto aw=attachedWarning();
+    click(int(aw->Pos.x+95),int(aw->Pos.y+aw->Size.y-34),false);
+    assert(!interactive.ruleWarning && s.todo.empty());
+    aw=attachedWarning();
+    click(int(aw->Pos.x+aw->Size.x-100),int(aw->Pos.y+aw->Size.y-34),false);
+    commitAttached(true);
+    simulatedTime+=86399;frame(false);click(417,411,false);
+    assert(!interactive.ruleWarning && s.todo.empty() && s.blockQuickChange());
+    ++simulatedTime;frame(false);click(417,411,false);
+    commitAttached(false);
+    puts("PASS I'm Attached below Rescues, unavailable control, cancel, confirmation, 24-hour lock and manual unlock.");
     auto openWarning=[&](){
         click(417,377,false);frame(false);
         auto w=ImGui::FindWindowByName(ui::View::warningId);
@@ -220,9 +338,22 @@ int main(){
         interactive.frame(s,false,1,reg,bold,draw);
         string text=ctx->LogBuffer.c_str();
         ImGui::LogFinish();ImGui::Render();
+        // Compare wording independently of the current column's word wrapping.
+        std::replace(text.begin(),text.end(),'\n',' ');
         return text;
     };
+    auto checkNextJob=[](const string& rendered){
+        auto next=rendered.find("NEXT JOB"),funds=rendered.find("Forward funds");
+        auto objectives=rendered.find("Objectives"),account=rendered.find("YOUR ACCOUNT");
+        assert(next<funds && funds<objectives && objectives<account && account!=string::npos);
+    };
     auto text=rulesText();
+    checkNextJob(text);
+    assert(text.find("equipment unlocks carry over")!=string::npos);
+    assert(text.find("must buy equipment again")!=string::npos);
+    s.book->contractForward=false;
+    assert(rulesText().find("no equipment unlocks")!=string::npos);
+    s.book->contractForward=true;
     assert(text.find("MAP EQUIPMENT")!=string::npos && text.find("conveyors")!=string::npos);
     assert(text.find("Solo play")!=string::npos && text.find("In multiplayer")!=string::npos);
     assert(text.find("Unlocks in")!=string::npos && text.find("24:00:00")!=string::npos);
@@ -347,6 +478,7 @@ int main(){
     assert(s.todo.size()==1 && s.todo.front().row.kind==Forward && !s.todo.front().row.money);
     click(925,395,false);assert(s.todo.size()==1);
     s.book->contractForward=false;s.todo.clear();frame(false);
+    assert(rulesText().find("clears equipment unlocks")!=string::npos);
     click(925,395,false);
     assert(s.todo.size()==1 && s.todo.front().row.kind==Forward && s.todo.front().row.money==1);
     s.todo.clear();s.book->contractForward=true;s.profileSupported=true;
@@ -417,11 +549,73 @@ int main(){
     assert(guestWindow && guestWindow->Active && !hostWindow->Active);
     assert(guestWindow->Size.x==976 && guestWindow->Size.y==674);
     auto readOnly=rulesText();
+    checkNextJob(readOnly);
+    assert(readOnly.find("must buy equipment again")!=string::npos);
+    s.book->contractForward=false;
+    assert(rulesText().find("no equipment unlocks")!=string::npos);
+    s.book->contractForward=true;
+    assert(readOnly.find("I'm Attached")!=string::npos && readOnly.find("quick attachment wheel")!=string::npos);
     assert(readOnly.find("MAP EQUIPMENT")!=string::npos && readOnly.find("excavators")!=string::npos);
     assert(readOnly.find("Solo play")!=string::npos && readOnly.find("In multiplayer")!=string::npos);
-    assert(readOnly.find("Forward funds")!=string::npos && readOnly.find("Disable F10 spawning")==string::npos);
-    s.todo.clear();click(539,362,false);click(539,396,false);assert(s.todo.empty());
+    s.todo.clear();
+    {
+        auto saved=*s.book;
+        auto clock=s.clockAt,hostTime=s.hostSeconds;
+        s.hostSeconds=1000000000;s.clockAt=s.current;
+        auto& book=*s.book;
+        book.disableSpawner=book.rescues=book.attached=book.contractForward=true;
+        book.spawnerUnlockAt=s.now()+23*3600+25*60+41;
+        book.rescueUnlockAt=book.spawnerUnlockAt+1;
+        book.attachmentUnlockAt=book.spawnerUnlockAt+3;
+        auto all=rulesText();checkNextJob(all);
+        for(auto expected:{"[x] Disable F10 spawning","[x] No Rescue get expensive","[x] I'm Attached",
+                           "[x] Forward funds","23:25:41","23:25:42","23:25:44"})
+            assert(all.find(expected)!=string::npos);
+        ++s.hostSeconds;
+        assert(rulesText().find("23:25:40")!=string::npos);
+        s.hostSeconds+=86400;
+        auto unlocked=rulesText();
+        assert(unlocked.find("Unlocks in")==string::npos && unlocked.find("You can turn this off")==string::npos);
+        auto guestClicks=[&](bool on){
+            for(int y=340;y<=525;y+=10)click(539,y,false);
+            assert(s.todo.empty() && !s.sent && !interactive.ruleWarning);
+            assert(book.disableSpawner==on && book.rescues==on && book.attached==on && book.contractForward==on);
+        };
+        guestClicks(true);
+        book.disableSpawner=book.rescues=book.attached=book.contractForward=false;
+        auto off=rulesText();
+        for(auto expected:{"[ ] Disable F10 spawning","[ ] No Rescue get expensive","[ ] I'm Attached","[ ] Forward funds"})
+            assert(off.find(expected)!=string::npos);
+        guestClicks(false);
+        book=std::move(saved);s.hostSeconds=hostTime;s.clockAt=clock;
+    }
+    puts("PASS all four guest rule checkboxes stay disabled before and after the host deadlines.");
     puts("PASS guest F2 uses the original read-only Shop Rules window, size and permissions.");
+    interactive.inGame=interactive.tagsAvailable=true;
+    assert(!interactive.vehicleNumbers);
+    auto settingsTest=[&](ImGuiWindow* window){
+        frame(false);frame(false);
+        auto togglePage=[&](){
+            click(int(window->Pos.x+window->Size.x-154),int(window->Pos.y+32),false);
+            frame(false);frame(false);
+        };
+        togglePage();assert(interactive.playerSettings);
+        auto msg=rulesText();
+        assert(msg.find("Display vehicle number above vehicle")!=string::npos &&
+               msg.find(s.host?"37.5 m":"25 m")!=string::npos && msg.find("Only you")!=string::npos);
+        auto was=interactive.vehicleNumbers;
+        click(int(window->Pos.x+53),int(window->Pos.y+142),false);
+        assert(interactive.vehicleNumbers!=was && s.todo.empty() && !s.sent);
+        togglePage();assert(!interactive.playerSettings);
+    };
+    settingsTest(guestWindow);
+    assert(interactive.rules && interactive.vehicleNumbers);
+    s.host=true;interactive.admin=true;interactive.rules=false;
+    assert(setTagDistance("37.5"));
+    settingsTest(hostWindow);assert(!interactive.vehicleNumbers && interactive.admin);
+    rentalTagDistance=defaultTagDistance;
+    s.host=false;interactive.admin=false;interactive.rules=true;
+    puts("PASS Player Settings mouse paths for host and guest, return, local checkbox and no shared commands.");
     io.AddKeyEvent(ImGuiKey_Escape,true);frame(false);io.AddKeyEvent(ImGuiKey_Escape,false);frame(false);
     assert(!interactive.rules && !interactive.admin);
     // Exercise the actual mouse path. Derive positions from the modal
@@ -429,10 +623,12 @@ int main(){
     s.host=true;s.epoch=23;s.book->rescues=true;s.todo.clear();
     Record down;down.kind=Overturn;down.serial=71;down.user=s.self;down.money=900;
     put(down.key,"loader_1");down.when=s.now()-121;s.book->incidents[down.key]=down;
-    for(bool despawn:{false,true}){
+    for(bool flooded:{false,true})for(bool despawn:{false,true}){
+        put(s.book->incidents[down.key].name,flooded?"flooded":"tipped");
         s.recovery={down.key,down.serial,s.epoch,0,0,despawn,false};
         frame(false);frame(false);frame(false);
         auto win=ImGui::FindWindowByName("Vehicle recovery##dtmm");assert(win && win->Active);
+        if(flooded)assert(rulesText().find(despawn?"DESPAWN FLOODED VEHICLE?":"RESPAWN FLOODED VEHICLE?")!=string::npos);
         auto left=win->Pos.x, bottom=win->Pos.y+win->Size.y;
         click(int(left+415),int(bottom-35),false);
         assert(!s.recovery.checked && !s.recovery.submitted && s.todo.empty());
@@ -447,6 +643,26 @@ int main(){
     auto modal=ImGui::FindWindowByName("Vehicle recovery##dtmm");
     click(int(modal->Pos.x+100),int(modal->Pos.y+modal->Size.y-35),false);
     assert(!s.recovery.serial && s.todo.empty() && !interactive.recoveryPopup);
+    s.rentalSupported=true;s.book->stage=1;s.book->maps.resize(1);s.book->pool=300000;
+    auto& copy=s.book->leases[35];copy.model="large_loader";copy.instance="large_loader_9123450000035";
+    down.user=s.self+10;s.book->people[down.user].name="Driver";put(down.key,copy.instance);put(down.name,"flooded");
+    s.book->incidents.clear();s.book->incidents[down.key]=down;
+    assert(!s.askRentalRecovery("35/"+copy.instance,RentalRespawn));
+    for(auto op:{RentalDespawn}){
+        assert(s.askRentalRecovery("35/"+copy.instance,op));
+        frame(false);frame(false);frame(false);
+        auto msg=rulesText();assert(msg.find("Rental Money Pool after fee")!=string::npos &&
+            msg.find(ui::cash(-700000))!=string::npos && msg.find("Only the original driver")==string::npos);
+        auto left=modal->Pos.x, bottom=modal->Pos.y+modal->Size.y;
+        click(int(left+415),int(bottom-35),false);
+        assert(s.todo.empty() && !s.recovery.checked);
+        click(int(left+30),int(bottom-87),false);assert(s.recovery.checked);
+        click(int(left+415),int(bottom-35),false);
+        assert(!s.recovery.serial && s.todo.size()==1 && s.todo.front().row.kind==op &&
+               s.todo.front().row.money==rescueFee && !strcmp(s.todo.front().row.name,"rescue 71"));
+        s.todo.clear();s.sent=0;frame(false);frame(false);
+    }
+    puts("PASS rental fee modal, negative pool preview, non-driver Despawn approval and blocked station Respawn.");
     std::cout<<"PASS: actual checkbox, disabled/enabled respawn and despawn, Cancel.\n";
     ImGui::DestroyContext();
     std::cout<<"PASS: "<<count<<" ImGui frames across 1600x1000, 720p, 1080p, 4K and 4:3\n";

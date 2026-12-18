@@ -34,6 +34,9 @@ static void gameplay(Path folder){
     assert(d.editor.edit(Start,1034500,42));d.advance();
     assert(d.editor.edit(Spawner,1));d.advance();
     assert(d.editor.edit(RescueRule,1));d.advance();
+    d.editor.attachmentSupported=true;
+    assert(d.editor.edit(AttachmentRule,1));d.advance();
+    const auto deadline=d.editor.book->attachmentUnlockAt;assert(deadline>0);
     d.enable(false);d.advance();assert(!d.enabled && d.editor.armed() && !d.editor.edit(SystemMode,0));
     d.enable(true);assert(d.enabled && d.editor.armed());
     assert(!d.editor.edit(FundingMultiplier,9) && !d.editor.edit(FundingMultiplier,51));
@@ -65,6 +68,7 @@ static void gameplay(Path folder){
         g.headerBytes=d.editor.headerBytes;g.contractNumber=d.plan.number;
         g.begin(true,42,555,"Test",0,d.editor.path,{},folder);pump(g);
         assert(g.book->fundingTenths==23);
+        assert(g.blockQuickChange() && g.book->attachmentUnlockAt==deadline);
         assert(g.armed() && g.book->disableSpawner && g.book->rescues && g.book->prices.at("truck")==700000);
         assert(!std::filesystem::exists(folder/"DirtTownMoneyMatters-42.last"));
     };
@@ -103,13 +107,15 @@ static void gameplay(Path folder){
     assert(d.resolve(rows,true).action==2 && d.select(0) && d.resolve(rows,false).site==0);
     Book guest;
     for(auto& entry:d.editor.book->journal)assert(guest.apply(entry));
-    assert(guest.fundingTenths==23);
+    assert(guest.fundingTenths==23 && guest.attached && guest.attachmentUnlockAt==deadline);
     assert(!d.ownerOf("game/flower","Flower_01.save") && d.ownerOf("game/flower",saved)==id && !d.ownerOf("game/flower","flower_02.save"));
     assert(d.ownerOf("valley",fresh)==id && !d.ownerOf("valley","valley_02.save"));
     assert(!d.ownerOf("another","valley_01.save"));
     assert(d.fresh() && d.enabled && !d.editor.book->rescues && d.editor.book->fundingTenths==10);
+    assert(!d.editor.book->attached && !d.editor.book->attachmentUnlockAt);
     assert(d.plan.number!=id && d.ownerOf("valley",fresh)==id);
     assert(d.open(id) && d.editor.book->rescues && d.editor.book->fundingTenths==23);
+    assert(d.editor.book->attached && d.editor.book->attachmentUnlockAt==deadline);
     d.enable(false);d.advance();assert(!d.enabled && d.editor.armed());
     d.enable(true);assert(d.enabled);
     assert(guest.stage==2 && guest.mapName=="VALLEY" && guest.complete() && guest.balance(42)==1046845);
@@ -742,20 +748,44 @@ static void forwardingTest(const Path& folder){
     Record buy;buy.kind=Buy;buy.request=11;buy.money=9000;buy.user=42;put(buy.key,"truck");
     assert(g.enqueue(buy));pump(g);assert(g.book->owns(42,"truck"));
     assert(g.startingFundsLocked(42) && !g.startingFundsLocked(77));
+    g.items["bucket"]={"bucket","Bucket",2000,Category::Attachments};
+    g.items["trailer"]={"trailer","Trailer",3000,Category::Trailers};
+    const Catalog catalog=g.items;
+    g.online[1]=77;
+    for(auto key:{"bucket","trailer"}){
+        Record part;part.kind=Buy;part.user=77;part.request=12+g.book->history.size();
+        part.money=catalog.at(key).base;put(part.key,key);
+        assert(g.enqueue(part,1));pump(g);assert(g.book->owns(77,key));
+    }
+    g.online[1]=0;
     post(Earn,42,31000);post(Earn,77,44000);
     post(Objectives,0,Book::progress(2,2));
     assert(d.open(id));enter(1);
     assert(!g.startingFundsLocked(42) && g.book->owns(42,"truck"));
-    assert(g.activeForwarding() && g.book->balance(42)==142000 && g.book->balance(77)==111000);
+    assert(g.activeForwarding() && g.book->balance(42)==142000 && g.book->balance(77)==106000);
+    assert(g.book->owns(77,"bucket") && g.book->owns(77,"trailer"));
     // Changing the setting must not edit today's balance or remove a purchase.
     assert(g.edit(Forward,0));pump(g);
     post(Objectives,0,0);assert(!g.activeForwarding());
     post(Objectives,0,Book::progress(5,5));
     assert(d.open(id) && !g.activeForwarding());
     assert(!d.enter(rows[2].key,"wrong.mm.save",42));
-    assert(g.book->balance(42)==142000 && g.book->balance(77)==111000);
+    assert(g.book->balance(42)==142000 && g.book->balance(77)==106000);
+    assert(g.book->owns(42,"truck") && g.book->owns(77,"bucket") && g.book->owns(77,"trailer"));
+    Book previous=*g.book;
     enter(2);
     assert(!g.activeForwarding() && g.book->balance(42)==120000 && g.book->balance(77)==67000);
+    assert(!g.startingFundsLocked(42) && !g.startingFundsLocked(77));
+    assert(!maySpawn(*g.book,catalog,42,"truck") && !maySpawn(*g.book,catalog,77,"bucket") &&
+           !maySpawn(*g.book,catalog,77,"trailer"));
+    assert(g.book->history.size()==3 && g.book->people.at(77).spent==5000);
+    Sheet sheet;sheet.collect(d);
+    assert(sheet.roster.size()==2 && sheet.roster[0].vehicles.empty() && sheet.roster[0].spent==9000);
+    // A transition written by an older build must not lose its purchases on upgrade.
+    auto older=g.book->journal.back();
+    assert(older.kind==ContractMap && older.request==resetEquipmentOnEntry);
+    older.request=0;older.seal(older.serial);
+    assert(previous.replay(older) && previous.balance(42)==120000 && previous.owns(42,"truck"));
     post(Earn,42,123);enter(0);enter(2);
     assert(d.open(id) && !g.activeForwarding() && g.book->balance(42)==120123);
     Session guest;guest.begin(false,77,343,"Casey",1,{});
@@ -770,11 +800,24 @@ static void forwardingTest(const Path& folder){
     sync();
     const auto& host=guest.book->people.at(42);
     assert(!guest.forwardEnabled() && !guest.edit(Forward,1) && guest.book->balance(77)==67000);
-    assert(host.cash==120123 && host.owns.count("truck") && host.accrued==31123 && host.spent==9000);
+    assert(host.cash==120123 && host.owns.empty() && host.accrued==31123 && host.spent==9000);
+    assert(guest.book->people.at(77).owns.empty() && guest.book->people.at(77).spent==5000);
+    assert(order(*g.book,catalog,buy)==Denied); // Original receipt cannot be reused.
+    g.items=catalog;buy.request=99;
+    assert(g.enqueue(buy));pump(g);sync();
+    assert(g.startingFundsLocked(42) && guest.book->owns(42,"truck") && guest.book->balance(42)==111123);
+    assert(guest.book->history.size()==4 && guest.book->people.at(42).spent==18000);
+    assert(!guest.book->owns(77,"trailer") && !guest.book->owns(77,"bucket"));
+    enter(0);enter(2);
+    assert(d.open(id) && !g.activeForwarding() && g.book->balance(42)==111123 && g.book->owns(42,"truck"));
+    assert(g.startingFundsLocked(42));
+    g.online[1]=77;g.current=guest.current+=5000;
+    assert(guest.forHost(hello));g.fromGuest(1,77,hello);sync();
     assert(g.edit(Forward,1));pump(g);
-    sync();assert(guest.activeForwarding());
-    assert(d.open(id) && g.activeForwarding() && g.book->balance(42)==120123);
-    puts("PASS contract forwarding on by default, isolated opt-out, offline guest, purchases, restarts and replay.");
+    sync();assert(guest.activeForwarding() && guest.book->owns(42,"truck") && guest.book->people.at(77).owns.empty());
+    assert(d.open(id) && g.activeForwarding() && g.book->balance(42)==111123);
+    assert(!g.book->owns(77,"bucket") && !g.book->owns(77,"trailer"));
+    puts("PASS contract cash and equipment reset, offline guest, retained receipts, repurchase, restarts and replay.");
 }
 int main(){
     auto folder=std::filesystem::temp_directory_path()/("mm_contracts_"+std::to_string(std::random_device{}()));

@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory() as d:
         objs=list(pool.map(compile_img,sorted(Path('src/imgui').glob('*.cpp'))))
     if not options.check:
         run('ui',objs)
+        run('rentals',objs,san=options.sanitize)
         run('contracts',objs,san=options.sanitize)
     if games:
         mapped=[]
