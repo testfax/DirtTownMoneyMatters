@@ -1,9 +1,11 @@
 #pragma once
 #include "session.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "illustrations.hpp"
 #include "numbers.hpp"
 #include <cctype>
+#include <iterator>
 namespace money {
 namespace ui {
 namespace I=ImGui;
@@ -50,6 +52,12 @@ struct Theme {
     }
     ~Theme(){I::PopStyleVar(styles);I::PopStyleColor(colors);}
 };
+inline string jobPayoutHint(int players,int funding){
+    string reward="job reward";
+    if(funding!=minFunding)reward+=" x "+fundingText(funding).substr(0,4);
+    if(players==1)return "Solo payout = "+reward+" + 10%";
+    return "Payout per player = ("+reward+" / "+std::to_string(players)+" players) + 10%";
+}
 inline string lower(string s){for(auto& c:s)c=char(std::tolower((unsigned char)c));return s;}
 inline string stamp(int64_t t){
     time_t value=time_t(t);
@@ -107,7 +115,32 @@ inline bool closeButton(float s){
     return hit;
 }
 struct View {
+    // This view also serves the main-menu contract editor. Only the
+    // in-game F2 instance exposes the local player's display preferences.
+    bool inGame=false,playerSettings=false,vehicleNumbers=false,tagsAvailable=false;
     bool admin=false,rules=false,history=false,players=false,compact=false;
+    struct KickNotice {
+        Id at=0,until=0;
+        vector<string> guests;
+        string text;
+    };
+    std::deque<KickNotice> kickNotices;
+    void kickedForMissingMod(const string& guest,Id now){
+        // Guests can finish joining a few network frames apart. Give a
+        // separate, later group its own full five seconds on screen.
+        if(kickNotices.empty() || now-kickNotices.back().at>500)
+            kickNotices.push_back({now,0,{},{}});
+        auto& notice=kickNotices.back();
+        notice.guests.push_back(guest);
+        notice.until=0;
+        notice.text.clear();
+        for(size_t i=0;i<notice.guests.size();++i){
+            if(i)notice.text+=i+1==notice.guests.size()?" and ":", ";
+            notice.text+=notice.guests[i];
+        }
+        notice.text+=notice.guests.size()==1?" was kicked":" were kicked";
+        notice.text+=" because the Money Matters mod was not detected.";
+    }
     vector<uint32_t> match;
     string previousFilter;
     size_t indexed=0;
@@ -224,7 +257,7 @@ struct View {
                           ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_CallbackCharFilter|
                           ImGuiInputTextFlags_CallbackEdit,editAmount);
         I::PopID();I::PopFont();
-        Cash v=0;bool valid=parse(amount,kind==Price?maxPrice:openingFunds,v);
+        Cash v=0;bool valid=parse(amount,kind==Price?g.settings.priceMax:g.settings.startMax,v);
         I::BeginDisabled(!valid || !g.ready() || bool(g.io));
         I::PushFont(heavy(),17*s);
         const char* caption=kind!=Price?"SAVE STARTING FUNDS":valid && v==0?"REMOVE FROM SHOP":"SAVE PRICE";
@@ -232,8 +265,8 @@ struct View {
         I::PopFont();
         I::EndDisabled();
         if(!valid){
-            if(kind==Start)I::TextColored(red,"Manual limit %s",cash(openingFunds).c_str());
-            else I::TextColored(red,"Example %s    Max %s",amountText(123456).c_str(),cash(maxPrice).c_str());
+            if(kind==Start)I::TextColored(red,"Manual limit %s",cash(g.settings.startMax).c_str());
+            else I::TextColored(red,"Example %s    Max %s",amountText(123456).c_str(),cash(g.settings.priceMax).c_str());
         }
         if(valid && (click || submit) && g.ready() && !g.io){
             if(!g.edit(kind,v,id,key))g.tell("Could not apply the change.");
@@ -290,14 +323,39 @@ struct View {
             status(g);
         }I::End();
     }
-    void header(const char* label,bool& open,Session* controls=nullptr){
+    void playerOptions(){
+        I::Spacing();section("PLAYER SETTINGS",teal);rule(mint);
+        if(I::BeginTable("##localDisplay",2,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_PadOuterX)){
+            I::TableSetupColumn("Show",ImGuiTableColumnFlags_WidthFixed,60*s);
+            I::TableSetupColumn("Setting",ImGuiTableColumnFlags_WidthStretch);
+            I::TableNextRow();I::TableSetBgColor(ImGuiTableBgTarget_RowBg0,I::GetColorU32(inset));
+            I::TableNextColumn();
+            I::PushFont(heavy(),22*s);
+            I::SetCursorPosX(I::GetCursorPosX()+12*s);
+            I::Spacing();
+            I::PushStyleColor(ImGuiCol_CheckMark,ink);
+            I::Checkbox("##vehicleNumbers",&vehicleNumbers);
+            I::PopStyleColor();I::PopFont();
+            I::TableNextColumn();I::Indent(10*s);I::Spacing();
+            I::PushFont(heavy(),21*s);
+            I::TextWrapped("Display vehicle number above vehicle");
+            I::PopFont();
+            I::TextWrapped("Show Rented Items numbers above rental vehicles and loose attachments within %.12g m of you. Only you can see these tags.",rentalTagDistance);
+            if(!tagsAvailable)I::TextColored(red,"Rental tags are unavailable on this build.");
+            I::Spacing();I::Unindent(10*s);
+            I::EndTable();
+        }
+        rule(line,1);
+    }
+    void header(const char* label,bool& open,Session* controls=nullptr,bool settings=false){
         escapePaper();
         auto a=I::GetCursorScreenPos();
         auto d=I::GetWindowDrawList();
         float w=I::GetContentRegionAvail().x;
         auto left=I::GetWindowPos(),size=I::GetWindowSize();
         d->AddRectFilled(left,{left.x+size.x,left.y+5*s},I::GetColorU32(orange));
-        if(w>600*s){
+        float extra=settings ? 193*s : 0;
+        if(w>600*s+extra){
             I::PushFont(heavy(),22*s);
             d->AddText({a.x,a.y+7*s},I::GetColorU32(ink),"FORWARD STATION");
             float start=I::CalcTextSize("FORWARD STATION").x+18*s;
@@ -310,15 +368,21 @@ struct View {
             if(controls){
                 string id=controls->contractNumber?"Contract #"+std::to_string(controls->contractNumber):"No contract";
                 I::PushFont(bold,18*s);
-                float x=w-61*s-I::CalcTextSize(id.c_str()).x;
+                float x=w-61*s-extra-I::CalcTextSize(id.c_str()).x;
                 if(x>labelEnd+8*s)d->AddText({a.x+x,a.y+9*s},I::GetColorU32(teal),id.c_str());
                 I::PopFont();
             }
         }else{
             I::PushFont(heavy(),22*s);d->AddText({a.x,a.y+6*s},I::GetColorU32(ink),label);I::PopFont();
         }
-        I::Dummy({w-45*s,36*s});I::SameLine();
-        if(closeButton(s)){open=false;admin=rules=false;}
+        I::Dummy({w-45*s-extra,36*s});I::SameLine();
+        if(settings){
+            if(tab(playerSettings?"Back":"Player Settings",184*s,36*s,playerSettings)){
+                playerSettings=!playerSettings;focus.clear();
+            }
+            I::SameLine();
+        }
+        if(closeButton(s)){open=false;admin=rules=playerSettings=false;}
         rule(ink);
     }
     void log(Session& g,V screen){
@@ -331,7 +395,7 @@ struct View {
             entry("##searchp","Find a player or item",filter,s);
             I::SameLine();
             if(b.priorCount)I::TextColored(soft,"%zu this job   /   %zu forwarded",b.history.size()-b.priorCount,b.priorCount);
-            else I::TextColored(soft,"%zu purchases this job",b.history.size());
+            else I::TextColored(soft,g.inContract()?"%zu purchases in this contract":"%zu purchases this job",b.history.size());
             string f=lower(filter);
             if(I::BeginTable("ledger",b.priorCount?5:4,ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY|ImGuiTableFlags_PadOuterX|
                          ImGuiTableFlags_BordersInnerH,V(0,-1))){
@@ -436,11 +500,14 @@ struct View {
         return result;
     }
     template<class Draw>void tile(const Item& item,const Book& book,float width,float height,Draw& draw){
+        if(itemTile(item,book,width,height,draw,selected,-1))selected=item.key;
+    }
+    template<class Draw>bool itemTile(const Item& item,const Book& book,float width,float height,Draw& draw,const string& choice,Cash quote){
         auto a=I::GetCursorScreenPos();
         I::PushID(item.key.c_str());
-        if(I::InvisibleButton("##offer",V(width,height)))selected=item.key;
+        bool clicked=I::InvisibleButton("##offer",V(width,height));
         if(I::IsItemVisible()){
-            bool active=selected==item.key,hover=I::IsItemHovered();
+            bool active=choice==item.key || clicked,hover=I::IsItemHovered();
             auto list=I::GetWindowDrawList();
             V b(a.x+width,a.y+height);
             auto bg=active?rgb(202,209,146):hover?highlight:paperTop;
@@ -473,15 +540,16 @@ struct View {
             list->AddText({x,b.y-46*s},I::GetColorU32(ink),label.c_str());
             I::PopFont();
             I::PushFont(type(),16*s);
-            auto cost=book.price(item);
-            bool native=!item.autoPriced() && !item.hasDefault() && !book.hasPrice(item);
+            auto cost=quote>=0?quote:book.price(item);
+            bool native=quote<0 && !item.autoPriced() && !item.hasDefault() && !book.hasPrice(item);
             string price=native?"Game default":cost?cash(cost):book.hasPrice(item)||!item.autoPriced()?"Off sale":"Pending";
             list->AddText({x,b.y-25*s},I::GetColorU32(native?soft:cost?teal:red),price.c_str());
             I::PopFont();
             if(hover)I::SetTooltip("%s\n%s  /  %s",item.title.c_str(),names[int(item.group)],item.key.c_str());
         }
-        I::PopID();
+        I::PopID();return clicked;
     }
+#include "rental_ui.hpp"
     template<class Draw>void grid(Session& g,Draw& draw){
         auto rows=matches(g.items);
         if(rows.empty()){
@@ -512,38 +580,54 @@ struct View {
         rulePair("Unlocks in",clock,red);
         I::PopFont();
     }
-    void spawnerToggle(Session& g){
+    bool ruleCheckbox(const char* label,bool& checked,bool editable){
+        I::PushFont(bold,17*s);
+        I::PushStyleColor(ImGuiCol_Border,ink);
+        I::PushStyleVar(ImGuiStyleVar_FrameRounding,0.f);
+        I::PushStyleVar(ImGuiStyleVar_FrameBorderSize,std::max(1.f,1.8f*s));
+        I::BeginDisabled(!editable);
+        const bool changed=I::Checkbox(label,&checked);
+        I::EndDisabled();
+        I::PopStyleVar(2);I::PopStyleColor();I::PopFont();
+        return editable && changed;
+    }
+    void ruleToggles(Session& g){
         const auto now=g.now();
-        auto toggle=[&](Kind kind,const char* label,bool enabled,int64_t deadline){
-            const bool rescue=kind==RescueRule;
-            const auto saving=g.pendingSetting(kind);
-            const bool supported=!rescue || g.rescueSupported;
+        const bool manage=g.configurable() && admin && g.ready();
+        auto toggle=[&](Kind kind,const char* label){
+            const bool enabled=g.book->ruleEnabled(kind);
+            const auto deadline=g.book->ruleDeadline(kind);
+            const auto saving=manage?g.pendingSetting(kind):nullptr;
+            const bool supported=g.ruleSupported(kind);
             const auto left=enabled && deadline>now?deadline-now:0;
             bool checked=saving?saving->money!=0:enabled;
-            I::PushFont(bold,17*s);
-            I::PushStyleColor(ImGuiCol_Border,ink);
-            I::PushStyleVar(ImGuiStyleVar_FrameRounding,0.f);
-            I::PushStyleVar(ImGuiStyleVar_FrameBorderSize,std::max(1.f,1.8f*s));
-            I::BeginDisabled(!g.ready() || saving || left || (!supported && !enabled));
-            if(I::Checkbox(label,&checked)){
+            if(ruleCheckbox(label,checked,manage && !saving && !left && (supported || enabled))){
                 if(checked){
                     warningRule=kind;ruleWarning=true;warningEpoch=g.epoch;warningContract=g.contractNumber;
                 }else if(!g.edit(kind,0))g.tell(reason(Busy));
             }
-            I::EndDisabled();
             if(!ruleWarning && I::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
-                if(left)I::SetTooltip("You can turn this off at %s (local time).",stamp(deadline).c_str());
-                else if(!rescue)I::SetTooltip("Blocks F10 for everyone. The shop trailer stays available.\nOnce enabled, this rule stays on for at least 24 real-world hours.");
-                else if(enabled)I::SetTooltip("Turning this off cancels active rescue timers.");
-                else I::SetTooltip("%s",supported?"Once enabled, this rule stays on for at least 24 real-world hours.":"Vehicle positions or recovery controls could not be verified on this build.");
+                if(!manage)I::SetTooltip("Only the host can change this rule.");
+                else if(left)I::SetTooltip("You can turn this off at %s (local time).",stamp(deadline).c_str());
+                else if(!supported && !enabled)I::SetTooltip("%s",kind==AttachmentRule?
+                    "The attachment menu could not be verified on this build.":"Vehicle positions or recovery controls could not be verified on this build.");
+                else if(enabled)I::SetTooltip("%s",kind==AttachmentRule?"Turn this off to restore quick changes for everyone.":
+                    kind==Spawner?"Turn this off to restore F10 spawning.":"Turning this off cancels active rescue timers.");
+                else {
+                    const char* help=kind==AttachmentRule?"Disables the quick attachment wheel for everyone. Bring your attachments with you.\n":
+                        kind==Spawner?"Blocks F10 for everyone. The shop trailer stays available.\n":"";
+                    I::SetTooltip("%s%s",help,g.settings.lockText().c_str());
+                }
             }
-            I::PopStyleVar(2);I::PopStyleColor();I::PopFont();
             if(left)ruleTimer(left);
             else if(saving)I::TextDisabled("Saving...");
-            else if(enabled)I::TextColored(teal,"You can turn this off now.");
+            else if(manage && enabled)I::TextColored(teal,"You can turn this off now.");
         };
-        toggle(Spawner,"Disable F10 spawning",g.book->disableSpawner,g.book->spawnerUnlockAt);
-        toggle(RescueRule,"Rescues are expensive",g.book->rescues,g.book->rescueUnlockAt);
+        toggle(Spawner,"Disable F10 spawning");
+        toggle(RescueRule,"No Rescue get expensive");
+        toggle(AttachmentRule,"I'm Attached");
+        if(!manage)return;
+        if(!g.attachmentSupported)words("Attachment menu control unavailable on this build.");
         const auto pending=g.pendingSetting(Spawner);
         const bool off=pending?pending->money!=0:g.book->disableSpawner;
         if(!g.rescueSupported)words("Rescue tracking unavailable on this build.");
@@ -596,9 +680,10 @@ struct View {
     }
     template<class Draw>void setup(Session& g,V screen,Draw draw){
         I::SetNextWindowPos({screen.x*.5f,screen.y*.5f},ImGuiCond_Always,{.5f,.5f});
-        I::SetNextWindowSize({std::min(1220*s,.95f*screen.x),std::min(804*s,.92f*screen.y)});
+        I::SetNextWindowSize(playerSettings?V(std::min(810*s,.95f*screen.x),0):V(std::min(1220*s,.95f*screen.x),std::min(804*s,.92f*screen.y)));
         if(I::Begin("DirtTownMoneyMatters##dmm",nullptr,flags)){
-            header("MONEY MATTERS",admin,&g);
+            header("MONEY MATTERS",admin,&g,inGame);
+            if(playerSettings){playerOptions();I::End();return;}
             if(tab("SHOP PRICES",174*s,37*s,!rules && !players)){rules=players=false;focus.clear();}
             I::SameLine();
             if(tab("FUNDING",204*s,37*s,!rules && players)){rules=false;players=true;focus.clear();}
@@ -648,7 +733,7 @@ struct View {
                     if(i && I::IsItemHovered())I::SetTooltip("%s  /  %llu",name.c_str(),(unsigned long long)i);
                     I::PopID();
                 };
-                person(0,"New players",openingFunds);
+                person(0,"New players",g.settings.startMax);
                 I::Separator();
                 for(auto &[i,p]:b.people)person(i,p.name,p.start);
             }else grid(g,draw);
@@ -667,8 +752,8 @@ struct View {
                 I::BeginDisabled(pending!=nullptr);
                 if(I::Checkbox("Forward Funds to Next Job",&forward) && !g.edit(Forward,forward?1:0))g.tell(reason(Busy));
                 I::EndDisabled();I::PopStyleVar(2);I::PopStyleColor();I::PopFont();
-                if(g.inContract())words(forward?"Operators keep their balances on the next map.":
-                    "Each new map uses the operator's starting funds. Equipment stays unlocked.");
+                if(g.inContract())words(forward?"Balances and equipment unlocks carry over.":
+                    "Each new job resets balances to starting funds and clears equipment unlocks.");
                 // Local balance protection is independent of objective completion.
                 if(!g.profileSupported)I::TextColored(red,"Local balance protection unavailable");
                 I::Separator();
@@ -686,7 +771,7 @@ struct View {
                         words("This player made their first purchase on this map. As host, you can no longer edit their starting funds.");
                     }else{
                         section("CHANGE STARTING FUNDS",ink);
-                        words("Set up to "+cash(openingFunds)+" before this player makes their first purchase on this map.");
+                        words("Set up to "+cash(g.settings.startMax)+" before this player makes their first purchase on this map.");
                         field(g,std::max<Cash>(0,p.start),Start,std::to_string(player),player);
                     }
                     if(b.held.count(player)){
@@ -699,9 +784,9 @@ struct View {
                         I::EndDisabled();
                     }
                 }else{
-                    title("New players");pair("Starting funds",cash(openingFunds));I::Separator();
-                    if(g.contractNumber || b.stage)words("New operators start with "+cash(openingFunds)+".");
-                    else words("Each player starts with "+cash(openingFunds)+" unless your previous map forwarded a balance for their Steam ID.");
+                    title("New players");pair("Starting funds",cash(g.settings.startMax));I::Separator();
+                    if(g.contractNumber || b.stage)words("New operators start with "+cash(g.settings.startMax)+".");
+                    else words("Each player starts with "+cash(g.settings.startMax)+" unless your previous map forwarded a balance for their Steam ID.");
                     if(!launchMap.empty() || !b.mapName.empty()){
                         I::Spacing();section(launchMap.empty()?"CURRENT MAP":"LAUNCH MAP",ink);
                         words(launchMap.empty()?b.mapName:launchMap);
@@ -736,7 +821,7 @@ struct View {
                 pair(priceLabel,native?"Game default":waiting?"...":cash(amountNow),native?soft:amountNow?teal:red);I::PopFont();
                 I::Dummy({0,2*s});
                 I::PushFont(type(),16*s);
-                pair("NEW PRICE","Max "+cash(maxPrice),soft,ink);
+                pair("NEW PRICE","Max "+cash(g.settings.priceMax),soft,ink);
                 I::PopFont();
                 if(waiting)focus.clear();
                 I::BeginDisabled(waiting);
@@ -744,10 +829,10 @@ struct View {
                 I::EndDisabled();
                 if(!item.autoPriced()){
                     string caption=item.preset()?"Restore default":"Restore game default";
-                    if(item.hasDefault())caption+="   "+cash(item.defaultPrice());
+                    if(item.hasDefault())caption+="   "+cash(item.defaultPrice(g.settings.priceMax));
                     I::BeginDisabled(!g.ready() || bool(g.io) || !b.hasPrice(item));
                     if(action(caption.c_str(),-1,34*s,false) && g.restoreGame(selected))
-                        put(amount,amountText(item.defaultPrice()));
+                        put(amount,amountText(item.defaultPrice(g.settings.priceMax)));
                     I::EndDisabled();
                     I::TextDisabled("Automatic pricing is off for this item.");
                 }else if(automatic!=g.automatic.end()){
@@ -824,10 +909,10 @@ struct View {
     }
     void guestRules(Session& g,V screen){
         I::SetNextWindowPos({screen.x*.5f,screen.y*.5f},ImGuiCond_Always,{.5f,.5f});
-        I::SetNextWindowSize({std::min(976*s,.95f*screen.x),std::min(674*s,.92f*screen.y)});
+        I::SetNextWindowSize(playerSettings?V(std::min(810*s,.95f*screen.x),0):V(std::min(976*s,.95f*screen.x),std::min(674*s,.92f*screen.y)));
         if(I::Begin("Shop Rules##dtmm",nullptr,flags)){
-            header("SHOP RULES",rules);
-            rulesContent(g);
+            header("SHOP RULES",rules,nullptr,inGame);
+            if(playerSettings)playerOptions();else rulesContent(g);
         }I::End();
     }
     void rulesContent(Session& g){
@@ -843,23 +928,20 @@ struct View {
                 words("Dirt Town's normal shop and spawning rules apply. The saved rules on the right are inactive.");
                 if(g.host && admin)words("Enable Money Matters and select a contract on the main menu.");
             }else if(g.ready()){
-                if(g.configurable() && admin)spawnerToggle(g);
-                else{
-                    rulePair("F10 spawning",b.disableSpawner?"Disabled":"Allowed",b.disableSpawner?red:teal);
-                    if(auto left=b.spawnerLockLeft(g.now()))ruleTimer(left);
-                    rulePair("Rescue fees",b.rescues?"On":"Off",b.rescues?red:teal);
-                    if(auto left=b.rescueLockLeft(g.now()))ruleTimer(left);
-                }
-                if(g.inContract())rulePair("Forward funds",b.contractForward?"On":"Off");
+                ruleToggles(g);
+                I::Spacing();section("NEXT JOB",red);rule(ink,1);
+                if(!g.host){
+                    bool forward=g.forwardEnabled();
+                    ruleCheckbox("Forward funds",forward,false);
+                }else if(g.inContract())rulePair("Forward funds",b.contractForward?"On":"Off");
                 else rulePair("Forward funds",!g.verifiedObjectives()?"Unavailable":b.forward?"On":"Off");
                 rulePair("Objectives",objectiveText(g));
-                I::Spacing();section("NEXT JOB",red);rule(ink,1);
-                if(g.inContract())words(b.contractForward?"Your balance and equipment carry over to the next map.":
-                    "On a new map you start with your configured funds. Equipment stays unlocked.");
-                else if(!g.verifiedObjectives())words("Objectives unverified. No purchases transfer. Everyone starts with "+cash(openingFunds)+".");
+                if(g.inContract())words(b.contractForward?"Your balance and equipment unlocks carry over to the next map.":
+                    "You start each new job with your starting funds and no equipment unlocks.");
+                else if(!g.verifiedObjectives())words("Objectives unverified. No purchases transfer. Everyone starts with "+cash(g.settings.startMax)+".");
                 else if(b.eligible())words("All objectives complete. Each returning player keeps their funds and purchases.");
-                else if(!b.forward)words("Forwarding is off. No purchases transfer. Everyone starts with "+cash(openingFunds)+".");
-                else words("Finish all objectives to keep funds and purchases. Otherwise everyone starts with "+cash(openingFunds)+".");
+                else if(!b.forward)words("Forwarding is off. No purchases transfer. Everyone starts with "+cash(g.settings.startMax)+".");
+                else words("Finish all objectives to keep funds and purchases. Otherwise everyone starts with "+cash(g.settings.startMax)+".");
                 I::Spacing();section("YOUR ACCOUNT",red);rule(ink,1);
                 rulePair("Funding multiplier",fundingText(b.fundingTenths));
                 rulePair("Starting funds",cash(b.people.at(g.self).start));
@@ -879,12 +961,14 @@ struct View {
                 words("In multiplayer, map-supplied dozers, excavators and articulated haulers are removed even if a job names one. This can make that job impossible to finish.");
             }
             guide("BUYING AND SPAWNING","Only the buyer pays and can spawn the equipment. Everyone can use it once spawned. Materials are single deliveries. Refused deliveries are refunded.");
-            guide("PLAYER FUNDS","You start with "+cash(openingFunds)+" or your forwarded balance. The host can set up to "+cash(openingFunds)+" until your first purchase on this map. Jobs and sales earn money.");
-            guide("RESCUES ARE EXPENSIVE","A rollover, flooded engine or 10 seconds of driving without progress starts a 15-minute timer. Over 200,000 kg gets 30 minutes. Recover in time or the original driver pays "+cash(rescueFee)+", even after exiting. Respawning or despawning early requires the driver to accept the same fee. Balances can go negative.");
-            if(g.inContract())guide("NEXT JOB","Forward Funds to Next Job carries your balance to the next map. With it off, new maps use your starting funds. Equipment stays unlocked. Leaving restores your regular Dirt Town balance.");
+            if(g.inContract())guide("VEHICLE RENTALS","Anyone can add to the pool, rent or spawn. You can donate up to your current balance. Rentals cost 50% plus 5 percentage points per extra player. Additional copies cost 25% less. Near Forward Station rents a loose tool on its own timer. Choose a ready machine to use its timer instead. Mounted tools appear under their current machine. Detach a tool to move it separately. Despawn stores it at the station. Spawn delivers it loose there. A normal Despawn keeps the clock running. The rescue rule hides Respawn and charges rental recoveries to the pool, even below zero. At "+timeLabel(g.settings.rentalSeconds)+" of use, the driver steps out and the rental returns.");
+            guide("I'M ATTACHED","When enabled, the host and all guests must bring their attachments to the job. The quick attachment wheel is disabled. Use the attachment lock to pick up or release equipment.");
+            guide("PLAYER FUNDS","You start with "+cash(g.settings.startMax)+" or your forwarded balance. The host can set up to "+cash(g.settings.startMax)+" until your first purchase on this map. At completion, the crew splits the job reward equally. Each player gets a 10% bonus on their share. The funding multiplier applies to jobs and material sales.");
+            guide("NO RESCUE GET EXPENSIVE","Flooding and rollovers start a 15-minute timer. If a wheel is off the ground and you spin without progress for 3 seconds, you have 15 seconds to regain contact or move 3 m before the timer starts. Over 200,000 kg gets 30 minutes. Clear the flooded engine even if the vehicle is upright. Flooding and tipping share one timer and one fee. For personal vehicles, the original driver pays "+cash(rescueFee)+" at expiry or accepts the fee to recover early. For rentals, the Rental Money Pool pays the fee, even if it goes negative. Any operator can confirm an early rental recovery.");
+            if(g.inContract())guide("NEXT JOB","Forward Funds to Next Job carries your balance and equipment unlocks to the next map. With it off, you start each new job with your starting funds and must buy equipment again. Leaving restores your regular Dirt Town balance.");
             else guide("NEXT JOB","Complete every objective with Forward Funds to Next Job enabled. On the next job with this host, your Steam ID keeps your funds and purchased equipment. Materials are delivered only once.");
-            guide("PRICES AND SAVES","Modded vehicle prices use size and weight. Host prices take priority. The shop limit is "+cash(maxPrice)+" per item.");
-            guide("F2 AND F10","F2 opens Shop Rules for guests and controls for the host. Disabling F10 blocks the shortcut for everyone. You can still spawn purchased equipment at the shop trailer. Each rule has its own 24-hour lock when enabled. Time away counts.");
+            guide("PRICES AND SAVES","Modded vehicle prices use size and weight. Host prices take priority. The shop limit is "+cash(g.settings.priceMax)+" per item.");
+            guide("F2 AND F10","F2 opens Shop Rules for guests and controls for the host. Disabling F10 blocks the shortcut for everyone. You can still spawn purchased equipment at the shop trailer. Each rule has its own timer. "+g.settings.lockText());
         }I::EndChild();
     }
     bool recoveryPopup=false,ruleWarning=false,versionPopup=false;
@@ -949,34 +1033,37 @@ struct View {
         });
     }
     void ruleSheet(Session& g,V screen){
-        const bool rescue=warningRule==RescueRule;
+        const bool rescue=warningRule==RescueRule,attached=warningRule==AttachmentRule;
         const bool active=ruleWarning && warningEpoch==g.epoch && warningContract==g.contractNumber &&
             rules && admin && g.configurable() && g.ready() && g.accepting() &&
-            (rescue?(g.rescueSupported && !g.book->rescues):!g.book->disableSpawner) &&
+            g.ruleSupported(warningRule) && !g.book->ruleEnabled(warningRule) &&
             !g.pendingSetting(warningRule) && !g.recovery.serial;
         ruleWarning=modalDialog(warningId,active,screen,[&](auto button){
-            title(rescue?"RESCUES ARE EXPENSIVE":"DISABLE F10 SPAWNING");
+            title(attached?"I'M ATTACHED":rescue?"NO RESCUE GET EXPENSIVE":"DISABLE F10 SPAWNING");
             rule(orange);
             I::PushFont(bold,19*s);
             I::PushStyleColor(ImGuiCol_Text,amber);
-            words("You cannot turn this off for 24 real-world hours.");
+            words(g.settings.lockText());
             I::PopStyleColor();
             I::PopFont();
-            if(rescue){
-                words("Money Matters and rescue fees stay on for this contract only. Time counts while the game is closed. Other contracts and saves are unaffected.");
+            if(attached){
+                words("This disables the quick attachment wheel for everyone. Bring your attachments to the job and use the attachment lock to pick them up or release them.");
+                words("The lock applies only to this contract. Time away counts toward any lock.");
+            }else if(rescue){
+                words("Rescue fees cover tipped, flooded and stuck vehicles on this contract. Other contracts and saves are unaffected.");
                 rule(edge,1);
                 I::PushFont(type(),18*s);
                 pair("Recovery fee",cash(rescueFee),warm,light);
                 I::PopFont();
             }else{
                 words("This blocks F10 for the host and all guests. You can still spawn your equipment at the Forward Station.");
-                words("Money Matters stays on for this contract only. Time counts while the game is closed. Other contracts and saves are unaffected.");
+                words("Money Matters stays on for this contract only. Time away counts toward any lock. Other contracts and saves are unaffected.");
             }
             rule(edge,1);
             float half=(I::GetContentRegionAvail().x-I::GetStyle().ItemSpacing.x)*.5f;
             bool cancel=button("CANCEL",half,false,true) || I::IsKeyPressed(ImGuiKey_Escape,false);
             I::SameLine();
-            bool enable=button(rescue?"ENABLE RESCUE FEES":"DISABLE F10",half,true,true);
+            bool enable=button(attached?"ENABLE I'M ATTACHED":rescue?"ENABLE RESCUE FEES":"DISABLE F10",half,true,true);
             if(cancel)return true;
             if(enable && !g.edit(warningRule,1))g.tell(reason(Busy));
             return enable;
@@ -987,12 +1074,14 @@ struct View {
         auto t=g.incident();
         recoveryPopup=modalDialog("Vehicle recovery##dtmm",t!=nullptr,screen,[&](auto button){
             bool close=false;
-            bool mine=t->user==g.self;
+            auto lease=g.book->leaseFor(t->key);
+            bool mine=t->user==g.self || (pending.lease && pending.lease==lease);
             bool waiting=pending.submitted!=0;
             int left=int(std::clamp<int64_t>(t->when+t->money-g.now(),0,t->money));
             char clock[16];snprintf(clock,sizeof clock,"%02d:%02d",left/60,left%60);
             auto fee=cash(rescueFee);
-            title(pending.despawn?"DESPAWN VEHICLE?":"RESPAWN VEHICLE?");
+            if(!strcmp(t->name,"flooded"))title(pending.despawn?"DESPAWN FLOODED VEHICLE?":"RESPAWN FLOODED VEHICLE?");
+            else title(pending.despawn?"DESPAWN VEHICLE?":"RESPAWN VEHICLE?");
             rule(orange);
             string label=pending.key;
             auto split=label.rfind('_');
@@ -1002,16 +1091,26 @@ struct View {
                 auto base=g.items.find(label.substr(0,split));
                 if(base!=g.items.end())label=base->second.title+"  #"+label.substr(split+1);
             }
+            if(lease){
+                const auto& key=g.book->leases.at(lease).model;
+                auto item=g.items.find(key);
+                label=(item!=g.items.end()?item->second.title:key)+"  "+rentalNumber(lease);
+            }
             lineText(label,I::GetContentRegionAvail().x,muted);
             I::PushFont(type(),20*s);
             pair("Time left to recover",clock,left>60?amber:warm,light);
             pair("Recovery fee",fee,warm,light);
+            if(lease){
+                auto after=g.book->pool-rescueFee;
+                pair("Rental Money Pool after fee",cash(after),after<0?warm:amber,light);
+            }
             I::PopFont();
             I::Separator();
             if(waiting || !left){
                 words(waiting?"Waiting for the host to save the recovery fee.":"Time is up. Waiting for the host to confirm the result.");
             }else if(mine){
-                words("If you "+string(pending.verb())+" now, you will be charged "+fee+". Recover the vehicle yourself before time runs out to avoid the fee.");
+                if(lease)words("If you "+string(pending.verb())+" now, the Rental Money Pool will pay "+fee+". The pool can go negative.");
+                else words("If you "+string(pending.verb())+" now, you will be charged "+fee+". Recover the vehicle yourself before time runs out to avoid the fee.");
                 I::PushStyleColor(ImGuiCol_CheckMark,ink);
                 I::Checkbox(("I accept the "+fee+" recovery fee").c_str(),&pending.checked);
                 I::PopStyleColor();
@@ -1031,7 +1130,7 @@ struct View {
                     I::BeginDisabled(!enabled);
                     bool pressed=button(pending.despawn?"DESPAWN":"RESPAWN",half,true,enabled);
                     I::EndDisabled();
-                    if(pressed && enabled)g.confirmRecovery();
+                    if(pressed && enabled && g.confirmRecovery() && !pending.serial)close=true;
                 }
             }
             if(close)pending={};
@@ -1041,7 +1140,23 @@ struct View {
     }
     // Draw directly onto the HUD. This pass never creates an input window
     // or takes mouse or keyboard focus, even with every menu closed.
-    void countdowns(const Session& g,V screen){
+    float kickBanner(const Session& g,V screen,float available){
+        if(!g.host || !g.armed()){kickNotices.clear();return 0;}
+        if(!kickNotices.empty() && kickNotices.front().until && g.current>=kickNotices.front().until)
+            kickNotices.pop_front();
+        if(kickNotices.empty())return 0;
+        auto& notice=kickNotices.front();
+        if(!notice.until)notice.until=g.current+5000;
+        const float fontSize=21*s,pad=16*s,wrap=std::max(1.f,available-4*pad);
+        auto font=bold?bold:I::GetFont();
+        auto size=font->CalcTextSizeA(fontSize,FLT_MAX,wrap,notice.text.c_str());
+        const float x=std::min((screen.x-size.x)*.5f,available-size.x-pad),y=9*s;
+        auto list=I::GetForegroundDrawList();
+        list->AddRectFilled({x-pad,y},{x+size.x+pad,y+size.y+20*s},IM_COL32_BLACK);
+        list->AddText(font,fontSize,{x,y+10*s},IM_COL32_WHITE,notice.text.c_str(),nullptr,wrap);
+        return size.y+26*s;
+    }
+    void countdowns(const Session& g,V screen,float offset,float available){
         if(g.book->incidents.empty())return;
         const auto now=g.now();
         auto list=I::GetForegroundDrawList();
@@ -1049,12 +1164,13 @@ struct View {
         int count=0;
         for(const auto& [k,t]:g.book->incidents)count+=t.kind==Overturn;
         if(!count)return;
-        int cols=std::clamp(int((screen.x-12)/(310*s)),1,std::min(4,count));
-        float w=std::min(340*s,(screen.x-12)/cols),h=36*s;
+        int cols=std::clamp(int((available-12)/(310*s)),1,std::min(4,count));
+        float w=std::min(340*s,(available-12)/cols),h=36*s;
         int maxRows=std::max(1,int(screen.y*.30f/h)),n=0;
         auto cell=[&](const char* title,const char* time,bool urgent){
             int row=n/cols,col=n%cols;
-            float x=(screen.x-std::min(cols,count-row*cols)*w)*.5f+col*w,y=9*s+row*h;
+            float rowWidth=std::min(cols,count-row*cols)*w;
+            float x=std::min((screen.x-rowWidth)*.5f,available-rowWidth)+col*w,y=9*s+offset+row*h;
             list->AddRectFilled({x+2*s,y},{x+w-2*s,y+h-3*s},IM_COL32(38,43,45,236),3*s);
             list->AddRectFilled({x+2*s,y},{x+6*s,y+h-3*s},urgent?IM_COL32(246,88,36,255):IM_COL32(248,192,38,255));
             list->PushClipRect({x+12*s,y},{x+w-78*s,y+h},true);
@@ -1068,11 +1184,16 @@ struct View {
             if(n==cols*maxRows-1 && count>n+1){
                 char extra[48];snprintf(extra,sizeof extra,"+ %d more rescues",count-n);cell(extra,"",false);return;
             }
-            int left=int(std::clamp<int64_t>(t.when+t.money-now,0,t.money));
+            bool grace=!strncmp(t.name,"stuck ",6) && t.when>now;
+            int left=grace?int(std::min<int64_t>(15,t.when-now)):int(std::clamp<int64_t>(t.when+t.money-now,0,t.money));
             char clock[12],title[240];
             snprintf(clock,sizeof clock,"%02d:%02d",left/60,left%60);
             const char* cause=!strncmp(t.name,"stuck ",6)?"STUCK":!strcmp(t.name,"flooded")?"FLOODED":"TIPPED";
             snprintf(title,sizeof title,"%s   %s   /   %s",cause,t.user==g.self?"You":g.book->people.at(t.user).name.c_str(),key.c_str());
+            if(grace)snprintf(title,sizeof title,"%s  /  Regain grip or move 3 m",t.user==g.self?"You":g.book->people.at(t.user).name.c_str());
+            if(auto id=g.book->leaseFor(key)){
+                snprintf(title,sizeof title,"%s   /   Rental #%u",grace?"Regain grip or move 3 m":cause,id);
+            }
             cell(title,clock,left<=60);
         }
     }
@@ -1081,7 +1202,7 @@ struct View {
         if(screen.x<480 || screen.y<320)return;
         s=std::clamp(std::min({scale,screen.x/910,screen.y/664}),.58f,1.9f);bold=heavy;
         if(g.mismatch()){
-            admin=rules=history=false;
+            closeRental();admin=rules=history=false;
             Theme theme(s);I::PushFont(body,17*s);
             versionSheet(g,screen,true);
             I::PopFont();return;
@@ -1092,7 +1213,11 @@ struct View {
         station=station && g.armed();
         if(!station || admin || rules)history=false;
         if(!station)compact=false;
-        if(g.ready() && g.rescueActive())countdowns(g,screen);
+        float available=drivingTime(g,screen,scale);
+        if(!station || rules || admin || (g.recovery.serial && !g.recovery.lease))closeRental();
+        // The rental ticket is rendered inside the native board pass.
+        float reserved=kickBanner(g,screen,available);
+        if(g.ready() && g.rescueActive())countdowns(g,screen,reserved,available);
         if(g.recovery.serial || recoveryPopup){
             Theme theme(s);I::PushFont(body,17*s);
             if(ruleWarning){ruleWarning=false;ruleSheet(g,screen);}
@@ -1101,10 +1226,10 @@ struct View {
         }
         if(!station && !admin && !rules && !ruleWarning)return;
         Theme theme(s);I::PushFont(body,17*s);
-        if(!ruleWarning && I::IsKeyPressed(ImGuiKey_Escape,false)){if(rules || admin)rules=admin=false;else history=false;}
+        if(!ruleWarning && I::IsKeyPressed(ImGuiKey_Escape,false)){if(playerSettings)playerSettings=false;else if(rules || admin)rules=admin=false;else history=false;}
         if(admin)setup(g,screen,draw);
         else if(rules)guestRules(g,screen);
-        else if(station){funds(g,screen);if(history)log(g,screen);}
+        else if(station && !rentalPage){funds(g,screen);if(history)log(g,screen);}
         if(ruleWarning || I::IsPopupOpen(warningId))ruleSheet(g,screen);
         I::PopFont();
     }

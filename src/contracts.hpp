@@ -397,7 +397,7 @@ struct Desk {
             if(++n>99999)n=10000;
         }
         session();
-        Record join;join.kind=Join;join.user=owner;join.money=openingFunds;
+        Record join;join.kind=Join;join.user=owner;join.money=editor.settings.startMax;
         put(join.key,"opening");put(join.name,who);
         // A new desk defaults to off. New Contract keeps the user's
         // switch in both the checkbox and the new draft's first record.
@@ -763,7 +763,7 @@ public:
         if(complete(i)){
             if(!recordCompleted(i))return false;
         }else for(size_t pos=0;pos<i;++pos)if(!recordCompleted(pos))return false;
-        return append(ContractMap,i,save,0);
+        return append(ContractMap,i,save,b.resetsOnEntry(i)?resetEquipmentOnEntry:0);
     }
 };
 }

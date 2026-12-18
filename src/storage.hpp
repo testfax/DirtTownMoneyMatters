@@ -128,6 +128,7 @@ struct Job {
     std::shared_ptr<Book> loaded;
     Record row{};
     valuation::Inputs specs;
+    Cash priceLimit=maxPrice;
     valuation::Quotes automatic;
     size_t expected=SIZE_MAX;
     bool good=false, recovered=false;
@@ -136,12 +137,12 @@ struct Job {
     // Normal hosts still have to tell guests that the shop is off. Keep
     // that tiny state in memory, without importing the last standalone job.
     bool nativeShop(){
-        auto state=std::make_shared<Book>();
+        auto state=std::make_shared<Book>();state->priceLimit=priceLimit;
         Record off;off.kind=SystemMode;off.when=std::time(nullptr);off.seal(1);
         if(!state->apply(off))return false;
         for(const auto& item:specs)
             if(item.modded && item.group==Category::Vehicles)
-                automatic.emplace(item.id,valuation::evaluate(item));
+                automatic.emplace(item.id,valuation::evaluate(item,priceLimit));
         loaded=std::move(state);ordinary=true;
         return true;
     }
@@ -224,7 +225,7 @@ struct Job {
                 bool wrote=false;
                 for(const auto& input:specs){
                     if(!input.modded || input.group!=Category::Vehicles)continue;
-                    auto q=valuation::evaluate(input);
+                    auto q=valuation::evaluate(input,priceLimit);
                     automatic.emplace(input.id,q);
                     if(book->prices.count(input.id) && (!book->generated.count(input.id) ||
                        book->prices.at(input.id)==q.price))continue; // preserve manual overrides, including zero
@@ -246,7 +247,7 @@ struct Job {
             loaded=std::move(book);
             return true;
         };
-        try{good=process();}catch(...){good=false;}
+        try{good=process();if(loaded)loaded->priceLimit=priceLimit;}catch(...){good=false;}
         if(fclose(f)!=0)good=false;
     }
 #ifdef _WIN32
@@ -255,8 +256,8 @@ struct Job {
         auto &j=**hold;j.run();j.done.store(true);return 0;
     }
 #endif
-    static std::shared_ptr<Job> launch(const Path& path,const Record& r={},valuation::Inputs inputs={},size_t expected=SIZE_MAX,Id hostId=0,const Path& profile={},size_t header=0,unsigned contract=0,MapOpen mode=MapOpen::Play){
-        auto j=std::make_shared<Job>();
+    static std::shared_ptr<Job> launch(const Path& path,const Record& r={},valuation::Inputs inputs={},size_t expected=SIZE_MAX,Id hostId=0,const Path& profile={},size_t header=0,unsigned contract=0,MapOpen mode=MapOpen::Play,Cash limit=localSettings.priceMax){
+        auto j=std::make_shared<Job>();j->priceLimit=limit;
         j->resumeOnly=mode==MapOpen::Play && hostId && !header && !contract && !r.serial;
         j->headerBytes=header;j->contractNumber=contract;j->path=path;j->profile=profile;j->hostId=hostId;j->row=r;j->specs=std::move(inputs);j->expected=expected;
 #ifdef _WIN32

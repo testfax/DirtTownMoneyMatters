@@ -43,7 +43,7 @@ inline Physical estimate(SV id){
     if(has("loader"))return {16000,7.5,2.75,3.3};
     return {10000,6.2,2.6,2.9};
 }
-inline Cash calculate(const Physical& p,Category kind){
+inline Cash calculate(const Physical& p,Category kind,Cash limit=maxPrice){
     if(kind!=Category::Vehicles)return 0;
     // The two scales are independent. Both must reach the million-dollar
     // band before the premium for exceptional equipment applies.
@@ -78,8 +78,13 @@ inline Cash calculate(const Physical& p,Category kind){
     double price=std::sqrt(std::min(size,1000.)*std::min(mass,1000.));
     if(size>=1000. && mass>=1000.)price+=std::sqrt((size-1000.)*(mass-1000.));
     else price=std::min(price,999.);
-    // The minimum applies only to automatic quotes. A host may still set $0.
-    return std::clamp<Cash>(std::llround(price)*100000,9000000,maxPrice);
+    // Keep the original size/mass curve and its $90k entry price. Stretch
+    // the range above that point to the host limit before rounding once.
+    constexpr Cash floorPrice=9000000;
+    if(limit<=floorPrice || price>=bands[std::size(bands)-1].thousands)return limit;
+    double fraction=(price*100000.-floorPrice)/double(maxPrice-floorPrice);
+    double scaled=floorPrice+fraction*double(limit-floorPrice);
+    return std::clamp<Cash>(std::llround(scaled/100000.)*100000,floorPrice,limit);
 }
 inline string trim(SV s){
     auto i=s.find_first_not_of(" \t\r\n");
@@ -176,7 +181,7 @@ inline bool bounds(const File& file,Physical& spec){
     }
     return dimensions(spec,hi[2]-lo[2],hi[0]-lo[0],hi[1]-lo[1]);
 }
-inline Quote evaluate(const Input& in){
+inline Quote evaluate(const Input& in,Cash limit=maxPrice){
     Physical p=estimate(in.id);
     try{
         auto config=definition(in);
@@ -209,6 +214,6 @@ inline Quote evaluate(const Input& in){
             }
         }
     }catch(...){/* Keep any usable metadata and the category estimates. */}
-    return {p,in.modded?calculate(p,in.group):0};
+    return {p,in.modded?calculate(p,in.group,limit):0};
 }
 }

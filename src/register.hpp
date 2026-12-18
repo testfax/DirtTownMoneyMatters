@@ -60,32 +60,24 @@ struct Binding {
     U siteField=0,context=0,allocators=0;
     U keySize=0,rowSize=0,savesAt=0,saveSize=0;
 
-    // Match references within verified function boundaries, even if the
-    // compiler changed temporary registers or the order of adjacent calls.
-    static bool references(const Image& im,Span f,const char* name){
-        if(!f || f.end-f.begin<7)return false;
-        for(U i=f.begin;i<=f.end-7;++i){
-            if((im.u8(i)&0xfb)!=0x48 || im.u8(i+1)!=0x8d || (im.u8(i+2)&0xc7)!=5)continue;
-            if(im.stringAt(im.rodata,i+7+im.u32(i+3),name))return true;
-        }
-        return false;
-    }
     // Resolve the game's read-only memory decoder and its matching
     // destructor independently. Never guess offsets on an unknown layout.
     static constexpr U maxSaveObject=4096;
-    U decodeSave=0,dropSave=0,saveObjectSize=0,ledgerOffset=0;
-    void taskReader(const Image& im){
-        decodeSave=dropSave=saveObjectSize=ledgerOffset=0;
+    U decodeSave=0,dropSave=0,saveObjectSize=0,ledgerOffset=0,ledgerStride=0;
+    void taskReader(const Image& im,const Layout& game){
+        decodeSave=dropSave=saveObjectSize=ledgerOffset=ledgerStride=0;
         const auto decoder=im.function(im.find(im.text,"4889cf4d89c54883fa1376..48b84449475341564547483901"));
-        if(!decoder || !references(im,decoder,"job ledger tasks"))return;
+        if(!decoder || !im.stringRef(decoder,"job ledger tasks"))return;
         // Match the size passed to zero-initialization, the final vector
         // and the task ledger independently. The object belongs to the
         // game's decoder. Only accept the confirmed tick-at-zero row ABI.
         auto sizeAt=im.find(decoder,"41b8|........31d2488d8c24........e8");
         auto reset=im.find(decoder,"498b8d|........c5f9efc0498b95........41c785........ffffffff41c785........0000000049c785........00000000c4c17a7f85........");
         auto fill=im.find(decoder,"498d8d|........e8........498b85........4d8b95........4939c20f84");
-        auto step=im.find(decoder,"c5fa1140104883c0144939c2");
-        if(!sizeAt || !reset || !fill || !step || reset>=fill || fill>=step)return;
+        auto step=im.find(decoder,"c5fa1140104883c0|..4939c2");
+        if(!sizeAt || !reset || !fill || !step || reset>=fill || fill>=step ||
+           !game.ledgerStride || game.ledgerStride!=im.u8(step) ||
+           !im.find({fill,step},"448b1c114c898c24........4489184d39c1"))return;
         const U size=im.u32(sizeAt),off=im.u32(fill);
         if(size<96 || size>maxSaveObject || size%8 || off<sizeof(Str) || off%8 ||
            off>size-2*sizeof(Vec) || im.u32(fill+12)!=off || im.u32(fill+19)!=off+8 ||
@@ -106,7 +98,7 @@ struct Binding {
                 if(im.at(body,j,release) && im.u32(j+3)==off && im.u32(j+15)==off+16)matches.add(f);
         }
         if(!matches.get())return;
-        decodeSave=decoder.begin;dropSave=matches.get();saveObjectSize=size;ledgerOffset=off;
+        decodeSave=decoder.begin;dropSave=matches.get();saveObjectSize=size;ledgerOffset=off;ledgerStride=game.ledgerStride;
     }
     bool screens(const Image& im){
         U at=im.find(im.text,"4989d8......488d8c24........|e8........4c8d8424........4889da488d8c24........e8");
@@ -119,14 +111,14 @@ struct Binding {
             for(U i=im.text.begin;i+route.n<=im.text.end;++i){
                 if(im.u8(i)!=0x48 || !im.at(im.text,i,route))continue;
                 auto f=im.function(im.target(i+route.mark));
-                if(references(im,f,"SITE REGISTER") && references(im,f,"register"))candidates.add(i+route.mark);
+                if(im.stringRef(f,"SITE REGISTER") && im.stringRef(f,"register"))candidates.add(i+route.mark);
             }
             at=candidates.get();
         }
         if(!at || !im.target(at) || !im.target(at+24) || im.u32(at-4)!=im.u32(at+9))return false;
         auto parent=im.function(at),reg=im.function(im.target(at));
-        if(!references(im,parent,"start screen") || !references(im,reg,"SITE REGISTER") ||
-           !references(im,reg,"register") || !im.find(reg,"498b45084d8b45004939c0") ||
+        if(!im.stringRef(parent,"start screen") || !im.stringRef(reg,"SITE REGISTER") ||
+           !im.stringRef(reg,"register") || !im.find(reg,"498b45084d8b45004939c0") ||
            !im.find(reg,"c700000000004883c028c5fa7f40e048894618c646280048c7462000000000"))return false;
         // The separate Saves page must consume the same result type and
         // independently agree with the register on the row/vector layout.
@@ -134,7 +126,7 @@ struct Binding {
         if(!q || im.u32(q-4)!=im.u32(q+9) || !im.target(q) || im.target(q+24)!=im.target(at+24))return false;
         savesCall={q,im.target(q)};
         auto saves=im.function(savesCall.to);
-        if(!references(im,saves,"SAVES") || !references(im,saves,"saves"))return false;
+        if(!im.stringRef(saves,"SAVES") || !im.stringRef(saves,"saves"))return false;
         auto key=im.find(reg,"baffffffff4883f9|..0f87");
         auto row=im.find(reg,"4969f4|........480333b80200000080be");
         auto otherRow=im.find(saves,"4869f8|........48898424");
@@ -172,7 +164,7 @@ struct Binding {
         // locations. Anchor to the start-screen event loop, then cross-check
         // NewFrame, Render and the leaf GetDrawData against one context.
         auto r=im.find(im.text,"4889c1ff5018|e8........e8........4989c7");
-        if(!r || !references(im,im.function(r),"quit: event on a start screen"))return false;
+        if(!r || !im.stringRef(im.function(r),"quit: event on a start screen"))return false;
         auto frameCall=im.find({std::max(im.function(r).begin,r-64),r},
             "|e8........488b8424........48837810000f84........4889c1ff5018");
         auto frame=im.target(frameCall),render=im.target(r);
@@ -202,7 +194,7 @@ struct Binding {
         if(!to)return {};
         auto body=im.function(to),textures=im.function(game.texture);
         if(!im.at(body,to,"534883ec..803d........004889cb74") ||
-           !references(im,body,"ui/logo.png") || !references(im,textures,"picture"))return {};
+           !im.stringRef(body,"ui/logo.png") || !im.stringRef(textures,"picture"))return {};
         auto a=im.find(body,"4c8d05........488d5424..4889d9|e8........4885c074");
         auto b=im.find(textures,"4c8d05........488d5424..|e8........4885c074");
         if(!a || !b || !im.target(a) || im.target(a)!=im.target(b))return {};
@@ -219,8 +211,8 @@ struct Binding {
         if(!to || im.target(back)!=to)return;
         auto body=im.function(to);
         auto stride=im.find(body,"488b014869ea|........4989d5480328488b5108488b4110c4c1f96ee8");
-        if(!stride || im.u32(stride)!=rowSize || !references(im,body,"JOB TICKET \xe2\x80\x94 {0}") ||
-           !references(im,body,"EDITABLE") || !references(im,body,"SOURCE"))return;
+        if(!stride || im.u32(stride)!=rowSize || !im.stringRef(body,"JOB TICKET \xe2\x80\x94 {0}") ||
+           !im.stringRef(body,"EDITABLE") || !im.stringRef(body,"SOURCE"))return;
         auto line=im.find({front,reg.end},"c5fa109c24........488954242848c1e020488b8c24........488d9424........48897424204909c0|e8........e9");
         auto target=im.target(line);
         if(!target || line-front>384 ||
@@ -236,7 +228,7 @@ struct Binding {
         auto root=im.function(check);
         if(!check || !root.contains(check-40,53) || im.u32(check+9)!=saveSize ||
            !vectorScale(saveSize,im.u8(check-8),im.read<uint64_t>(check-30)) ||
-           !references(im,root,"save: continuing %s from %s"))return;
+           !im.stringRef(root,"save: continuing %s from %s"))return;
         U miss=check+6+im.u32(check+2);
         if(!root.contains(miss,128))return;
         auto load=im.find({miss,miss+128},"4c89ea4889f9|e8........0fb6ac24........e9");
@@ -298,7 +290,7 @@ struct Binding {
         if(!siteField || (siteField%8) || siteField>0x100000 || im.u32(len)!=siteField+8)return false;
         if(!screens(im))return false;
         footer=buttonStrip(im,game);
-        taskReader(im);worldPaths(im);
+        taskReader(im,game);worldPaths(im);
         logo=menuLogo(im,game);
         jobTicket(im);
         return true;
@@ -434,7 +426,7 @@ static bool count(Vec v,size_t stride,size_t max,size_t& n){
 // (-1 is still open). A separate "found" flag is not a completion flag.
 static contract::Tasks savedTasks(const Path& path){
     using contract::Tasks;
-    if(!binding.decodeSave || !binding.dropSave || binding.saveObjectSize>Binding::maxSaveObject ||
+    if(!binding.decodeSave || !binding.dropSave || !binding.ledgerStride || binding.saveObjectSize>Binding::maxSaveObject ||
        binding.ledgerOffset+sizeof(Vec)>binding.saveObjectSize)return {};
     std::error_code ec;
     auto size=std::filesystem::file_size(path,ec);
@@ -452,11 +444,11 @@ static contract::Tasks savedTasks(const Path& path){
     if(!code<Decode>(binding.decodeSave)(bytes.data(),bytes.size(),object))return {};
     Vec ledger{};memcpy(&ledger,object+binding.ledgerOffset,sizeof ledger);
     size_t n=0;
-    if(!count(ledger,20,16384,n))return {};
+    if(!count(ledger,binding.ledgerStride,16384,n))return {};
     unsigned done=0;
     for(size_t i=0;i<n;++i){
         int32_t tick;
-        if(!copy(&tick,(void*)(ledger.start+i*20),4) || tick< -1)return {};
+        if(!copy(&tick,(void*)(ledger.start+i*binding.ledgerStride),4) || tick< -1)return {};
         done+=tick>=0;
     }
     return Tasks::counts(done,n);
@@ -570,15 +562,19 @@ static void setup(MLImGui& ctx,Ptr renderer){
 static void prepare(){
     auto& g=desk.editor;
     g.profileSupported=walletReady;
+    g.book->priceLimit=g.settings.priceMax;
     if(catalog(g.items)){
         for(const auto& input:pricingInputs(g)){
-            auto q=valuation::evaluate(input);
+            auto q=valuation::evaluate(input,g.settings.priceMax);
+            // Preview the new automatic quote until the map worker saves it.
+            if(g.book->generated.count(input.id))g.book->prices[input.id]=q.price;
             // Supply a draft quote without recording a host override.
             if(auto it=g.items.find(input.id);it!=g.items.end())it->second.base=q.price;
-            g.automatic.emplace(input.id,q);
+            g.automatic.insert_or_assign(input.id,q);
         }
     }else g.tell("The shop catalog is unavailable until a site opens.");
     g.rescueSupported=recoveryActions && api->Controlled && layout.baseCount && layout.machines && layout.simulators && layout.occupied;
+    g.attachmentSupported=attachmentActions;
     view=ui::View{};view.admin=true;
 }
 static bool open(){

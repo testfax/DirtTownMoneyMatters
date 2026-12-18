@@ -1,12 +1,15 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
 #include <ctime>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 #include <limits>
@@ -22,7 +25,7 @@ using std::string;
 using std::vector;
 constexpr Cash openingFunds=2040000; // $20,400 for first-time players
 constexpr Cash ceiling=100000000000LL;
-constexpr Cash maxPrice=120000000; // $1,200,000 per item, in cents
+constexpr Cash maxPrice=120000000; // Default price limit in cents. Live limits come from the host.
 // Older maps and source catalogs can contain higher values. Accept the
 // original range when reading them so past transactions replay exactly.
 constexpr Cash sourcePriceLimit=1000000000;
@@ -30,8 +33,12 @@ constexpr uint32_t capacity=2000000;
 constexpr Cash rescueFee=1000000; // cents
 constexpr int64_t ruleLockSeconds=24*60*60;
 constexpr char ruleLockTag[]="24h";
+#include "settings.hpp"
 // Untagged Forward records belong to the old standalone map transfer.
 constexpr char contractForwardTag[]="contract";
+// Only new ContractMap entries that reset equipment carry this marker.
+// Replaying an older cash-only transition must preserve its original purchases.
+constexpr Id resetEquipmentOnEntry=1;
 inline bool validBalance(Cash c){return c>=-ceiling && c<=ceiling;}
 inline bool validCash(Cash c){return c>=0 && c<=ceiling;}
 template<size_t N> bool put(char (&to)[N],std::string_view from){
@@ -52,7 +59,8 @@ inline uint32_t checksum(const void* data,size_t n){
     while(n--){c^=*p++;for(int i=0;i<8;i++)c=(c>>1)^((0u-(c&1))&0xedb88320u);}
     return ~c;
 }
-enum Kind:uint32_t {Join=1, Default, Start, Price, Earn, Buy, Reserve, Delivered, Cancel, Spawner, Forward, Carry, MapInfo, Objectives, Spawned, RescueRule, Overturn, Recovered, Penalty, InheritedItem, PriorDelivery, SystemMode, ContractMap, ContractStatus, FundingMultiplier, CompletedSave, UnlockInfo, RemoveMap};
+enum Kind:uint32_t {Join=1, Default, Start, Price, Earn, Buy, Reserve, Delivered, Cancel, Spawner, Forward, Carry, MapInfo, Objectives, Spawned, RescueRule, Overturn, Recovered, Penalty, InheritedItem, PriorDelivery, SystemMode, ContractMap, ContractStatus, FundingMultiplier, CompletedSave, UnlockInfo, RemoveMap, AttachmentRule, Deposit, Hire, HirePart, Dispatch, Placed, Checkpoint, Restock, Expire, Returned, RentalRespawn, RentalDespawn, ToolDespawn, ToolRespawn, ToolPlaced, ToolFailed, HireLoose};
+constexpr bool timedRule(Kind k){return k==RescueRule || k==Spawner || k==AttachmentRule;}
 constexpr int minFunding=10,maxFunding=50;
 inline string fundingText(int tenths){
     return std::to_string(tenths/10)+"."+std::to_string(tenths%10)+"0x";
@@ -109,13 +117,14 @@ struct Item {
         if(key=="excavator")return 2000000;
         return 0;
     }
-    Cash defaultPrice()const{auto p=preset();return std::min(p?p:base,maxPrice);}
+    Cash defaultPrice(Cash limit=maxPrice)const{auto p=preset();return std::min(p?p:base,limit);}
     bool hasDefault()const{return gamePrice || preset()>0;}
     bool autoPriced()const{return originKnown && modded && group==Category::Vehicles;}
     bool supply()const{return group==Category::Materials;}
 };
 using Catalog=std::map<string,Item>;
-struct Book {
+#include "rentals.hpp"
+struct Book : Rentals {
     // Earlier ledgers have no mode row and were always active. A fresh
     // ledger commits an explicit off row before its first account opens.
     bool enabled=true;
@@ -144,14 +153,21 @@ struct Book {
     }
     bool restricted()const{return !held.empty() || !incidents.empty();}
     uint32_t modeRevision=0;
-    bool disableSpawner=false,rescues=false;
+    bool disableSpawner=false,rescues=false,attached=false;
     bool feesActive()const{return enabled && rescues;}
     // A paid incident stays latched until recovery, even across a restart.
     std::map<string,Record> incidents;
     uint32_t rescueRevision=0;
     // The host timestamp is part of the existing 240-byte map record.
     // Never restart a lock when replaying the journal on load or join.
-    int64_t rescueUnlockAt=0,spawnerUnlockAt=0;
+    int64_t rescueUnlockAt=0,spawnerUnlockAt=0,attachmentUnlockAt=0;
+    bool ruleEnabled(Kind k)const{
+        return k==Spawner?disableSpawner:k==RescueRule?rescues:k==AttachmentRule && attached;
+    }
+    int64_t ruleDeadline(Kind k)const{
+        if(!ruleEnabled(k))return 0;
+        return k==Spawner?spawnerUnlockAt:k==RescueRule?rescueUnlockAt:attachmentUnlockAt;
+    }
     int64_t rescueLockLeft(int64_t utc)const{
         return rescues && rescueUnlockAt>utc ? rescueUnlockAt-utc : 0;
     }
@@ -159,7 +175,7 @@ struct Book {
         return disableSpawner && spawnerUnlockAt>utc ? spawnerUnlockAt-utc : 0;
     }
     int64_t rulesLockedUntil()const{
-        return std::max(rescues?rescueUnlockAt:0,disableSpawner?spawnerUnlockAt:0);
+        return std::max({ruleDeadline(RescueRule),ruleDeadline(Spawner),ruleDeadline(AttachmentRule)});
     }
     uint32_t spawnerSerial=0,nameRevision=0;
     std::set<string> generated;
@@ -176,6 +192,9 @@ struct Book {
     bool complete()const{return tasks()>0 && done()==tasks();}
     bool eligible()const{return enabled && forward && complete();}
     uint32_t stage=0;
+    bool resetsOnEntry(size_t i)const{
+        return stage && !contractForward && !played(i) && (i>=maps.size() || !maps[i].finished());
+    }
     bool noGoals=false,signedOff=false;
     Id mapHost=0;
     string mapName,sourceMap;
@@ -186,6 +205,7 @@ struct Book {
     size_t priorCount=0,priorDeliveries=0;
     static bool inherited(Kind k){return k==InheritedItem || k==PriorDelivery;}
     std::map<Id,Account> people;
+    Cash priceLimit=maxPrice;
     std::map<string,Cash> prices;
     std::map<Id,Record> held;
     std::set<std::pair<Id,Id>> receipts;
@@ -206,23 +226,88 @@ struct Book {
     Cash balance(Id id)const{
         auto p=people.find(id);return p==people.end()?0:p->second.cash;
     }
+    bool canDonate(Id id,Cash amount)const{
+        return amount>0 && amount<=balance(id);
+    }
     bool hasPrice(const Item& item)const{
         return prices.count(item.key) && (item.autoPriced() || !generated.count(item.key));
     }
     Cash price(const Item& item)const{
         // Bound live quotes on both peers. Keep the ledger and receipts intact.
-        return hasPrice(item)?std::min(prices.at(item.key),maxPrice):item.defaultPrice();
+        return hasPrice(item)?std::min(prices.at(item.key),priceLimit):item.defaultPrice(priceLimit);
     }
     bool useGameAccess(const Item& item,Id user)const{
         // Items absent from SHOP have no native purchase price.
         // Leave access to the game until the host sets a map override.
         return !item.autoPriced() && !item.hasDefault() && !hasPrice(item) && !owns(user,item.key);
     }
+    bool includedTool(const Item& item)const{
+        if(item.group!=Category::Attachments || !item.available || item.modded || !item.originKnown)return false;
+        for(auto& c:rentalCompanies)if(auto m=c.forPart(item.key))return m->included==item.key;
+        return false;
+    }
+    bool unpricedExtra(const Item& item)const{
+        // An explicit zero is always a host exclusion. A tool with no
+        // purchase price in the game can still be selected on a lease.
+        if(item.group!=Category::Attachments || !item.available || !item.originKnown ||
+           item.modded || hasPrice(item) || item.defaultPrice(priceLimit)!=0)return false;
+        for(auto& c:rentalCompanies)if(auto m=c.forPart(item.key))return m->included!=item.key;
+        return false;
+    }
+    const RentalCompany* vehicleCompany(const Item& item)const{
+        if(!item.available || !item.originKnown || item.group!=Category::Vehicles ||
+           !rentalKeyFits(item.key) || price(item)<=0)return nullptr;
+        if(auto fixed=rentalProvider(item.key))return item.modded?nullptr:fixed;
+        // A native price or a manual override never enrolls a vehicle.
+        if(!item.autoPriced() || !generated.count(item.key) || !hasPrice(item))return nullptr;
+        return bandCompany(price(item),priceLimit);
+    }
+    bool freeTool(const Item& item,const RentalCompany& c)const{
+        if(!c.byPrice())return unpricedExtra(item);
+        return item.group==Category::Attachments && item.available && item.originKnown &&
+               !hasPrice(item) && !item.defaultPrice(priceLimit);
+    }
+    Cash rentalPrice(const Item& item,unsigned players,const RentalCompany* provider=nullptr)const{
+        if(!item.available || !item.originKnown || (!hasPrice(item) && !item.hasDefault()))return 0;
+        if(item.group==Category::Vehicles){
+            auto current=vehicleCompany(item);
+            if(!current || (provider && current!=provider))return 0;
+            return hireRate(price(item),players,quantity(item.key)>0);
+        }
+        if(item.group!=Category::Attachments || ((!provider || !provider->byPrice()) &&
+           (item.modded || includedTool(item))))return 0;
+        return hireRate(price(item),players,false);
+    }
+    // A paid station move is one journal entry. Match the exact incident
+    // and deployment before debiting the shared pool or returning a machine.
+    bool approvedMove(const Rental& l,const char* approval)const{
+        auto i=incidents.find(l.instance);
+        if(i==incidents.end() || i->second.kind!=Overturn)return !*approval;
+        return feesActive() && approval=="rescue "+std::to_string(i->second.serial) &&
+               validBalance(pool-rescueFee);
+    }
     bool accepts(const Record& r,bool historyEntry=false)const{
         if(journal.size()>=capacity || !r.intact(uint32_t(journal.size()+1)))return false;
         auto id=r.user;
         auto a=people.find(id);
         switch(r.kind){
+        case Deposit:case Hire:case HireLoose:case HirePart:case Dispatch:case RentalRespawn:case RentalDespawn:case ToolDespawn:case ToolRespawn:{
+            if(!enabled || !stage || a==people.end() || receipts.count({id,r.request}) || !validAction(r))return false;
+            // A new banded hire must match the active automatic price. Old
+            // hires retain their issuing company across changes of policy.
+            if(r.kind==Hire && !historyEntry && !rentalModel(r.key) &&
+               (!generated.count(r.key) || !prices.count(r.key) ||
+                issuer(r)!=bandCompany(std::min(prices.at(r.key),priceLimit),priceLimit)))return false;
+            // Honor previously committed donations on credit when replaying older contracts.
+            if(r.kind==Deposit)return historyEntry?validBalance(a->second.cash-r.money):canDonate(id,r.money);
+            if(!rentalMove(r.kind))return true;
+            auto& lease=*deployed(r.key);
+            uint32_t clock;
+            if(yardTick(r,clock))return r.money==lease.left(clock) && approvedMove(lease,"");
+            return approvedMove(lease,r.name);
+        }
+        case Placed:case Checkpoint:case Restock:case Expire:case Returned:case ToolPlaced:case ToolFailed:
+            return stage && validEvent(r,maps.at(stage-1).stamp);
         case Default:
             if(id || r.key[0])return false;
             for(auto &[i,p]:people)if(!p.custom && !p.spawned && !validBalance(p.cash+r.money-p.start))return false;
@@ -256,9 +341,10 @@ struct Book {
                    (!linked(size_t(r.money-1)) || (maps[size_t(r.money-1)].progress<0 &&
                     maps[size_t(r.money-1)].stamp==r.name));
         case ContractMap:{
-            if(id || r.request || !mapHost || !enabled || r.money<1 || r.money>4096 ||
+            if(id || !mapHost || !enabled || r.money<1 || r.money>4096 ||
                r.money==stage || !r.key[0] || strlen(r.name)!=16 || (stage && restricted()))return false;
             size_t i=size_t(r.money-1);
+            if(r.request && (r.request!=resetEquipmentOnEntry || !resetsOnEntry(i)))return false;
             if(linked(i) && maps[i].stamp!=r.name)return false;
             // Only the earliest unfinished stop and verified 100% saves
             // are valid destinations, including during replay of a journal.
@@ -275,12 +361,13 @@ struct Book {
         case SystemMode:
             return !id && !r.request && !r.key[0] && !r.name[0] && r.money<=1 &&
                 (!modeRevision || enabled!=bool(r.money)) && (r.money || r.when>=rulesLockedUntil());
-        case RescueRule:case Spawner:{
+        case RescueRule:case Spawner:case AttachmentRule:{
             // Untagged settings predate the confirmation for their rule.
             // Keep those settings without starting a timer on upgrade.
-            auto left=r.kind==Spawner?spawnerLockLeft(r.when):rescueLockLeft(r.when);
-            return !id && !r.request && !r.key[0] && r.money<=1 && !left &&
-                (!r.name[0] || (r.money==1 && r.when>0 && !strcmp(r.name,ruleLockTag)));
+            if(r.kind==AttachmentRule && (!enabled || !r.when || attached==bool(r.money) ||
+                                           (r.money && !r.name[0])))return false;
+            return !id && !r.request && !r.key[0] && r.money<=1 && r.when>=ruleDeadline(r.kind) &&
+                (!r.name[0] || (r.money==1 && r.when>0 && termSeconds(r.name,false)>=0));
         }
         case Forward:
             return !id && !r.request && !r.name[0] && r.money<=1 &&
@@ -306,10 +393,14 @@ struct Book {
             const Record& tip=t->second;
             // A voluntary fee must refer to this exact incident, even if a
             // later vehicle reuses the same name. Legacy timeouts have no ID.
-            bool due=r.request ? r.request==tip.serial && (!strcmp(r.name,"respawn") || !strcmp(r.name,"despawn"))
-                               : r.when>=tip.when+tip.money;
+            bool pooled=!strncmp(r.name,"pool ",5);
+            // Preserve amounts charged to personal accounts by older builds.
+            if((pooled || !historyEntry) && pooled!=bool(leaseFor(r.key)))return false;
+            auto action=r.name+(pooled?5:0);
+            bool due=r.request ? r.request==tip.serial && (!strcmp(action,"respawn") || !strcmp(action,"despawn"))
+                               : r.when>=tip.when+tip.money && (!pooled || !strcmp(action,"timeout"));
             return tip.kind==Overturn && r.money==rescueFee && due &&
-                validBalance(p.cash-rescueFee);
+                validBalance((pooled?pool:p.cash)-rescueFee);
         }
         case Earn:return r.money>0 && validBalance(p.cash+r.money);
         case Buy:case Reserve:
@@ -328,6 +419,18 @@ struct Book {
         if(!accepts(r,historyEntry))return false;
         auto id=r.user;
         switch(r.kind){
+        case Deposit:case Hire:case HireLoose:case HirePart:case Dispatch:case RentalRespawn:case RentalDespawn:case ToolDespawn:case ToolRespawn:
+            receipts.insert({id,r.request});
+            if(paidMove(r)){
+                // A teammate can confirm a recovery for the original driver.
+                auto incident=incidents.find(deployed(r.key)->instance);
+                chargeRentalRescue(incident->second.user);
+                incidents.erase(incident);
+            }
+            if(r.kind==Deposit){auto& p=people.at(id);p.cash-=r.money;p.spent+=r.money;}
+            [[fallthrough]];
+        case Placed:case Checkpoint:case Restock:case Expire:case Returned:case ToolPlaced:case ToolFailed:
+            applyRental(r,maps.at(stage-1).stamp);break;
         case Default:
             for(auto &[i,p]:people)if(!p.custom && !p.spawned){p.cash+=r.money-p.start;p.start=r.money;}
             legacyInitial=r.money;break;
@@ -353,9 +456,10 @@ struct Book {
             target.stamp=r.name;target.progress=progress(unsigned(r.request),unsigned(r.request));break;
         }
         case ContractMap:{
-            const bool changing=stage!=0;
-            if(changing){
+            const bool resetFunds=resetsOnEntry(size_t(r.money-1));
+            if(stage){
                 auto& old=maps[stage-1];
+                transfer(old.stamp);
                 old.forward=forward;old.spawned.clear();old.buyers.clear();
                 for(auto& [player,account]:people){
                     if(account.spawned)old.spawned.insert(player);
@@ -365,15 +469,17 @@ struct Book {
             stage=uint32_t(r.money);mapName=r.key;
             if(maps.size()<stage)maps.resize(stage);
             auto& target=maps[stage-1];
-            // Only reset cash on the first successful entry into a new job.
-            // Apply the same boundary to offline operators and joining peers.
-            const bool resetFunds=changing && !contractForward && !target.played && !target.finished();
+            // Drop active unlocks, including any waiting for an offline buyer.
+            // Receipts, catalog metadata and operator totals span the contract.
+            const bool resetEquipment=r.request==resetEquipmentOnEntry;
+            if(resetEquipment)equipment.clear();
             target.stamp=r.name;target.played=true;
             signedOff=target.signedOff;noGoals=target.progress==0 && !signedOff;
             objectives=std::max<Cash>(0,target.progress);
             forward=target.forward && tasks()>0;
             for(auto& [player,account]:people){
                 if(resetFunds)account.cash=account.start;
+                if(resetEquipment)account.owns.clear();
                 account.spawned=target.spawned.count(player)!=0;
                 account.purchased=target.buyers.count(player)!=0;
             }
@@ -431,17 +537,21 @@ struct Book {
         case Spawned:people.at(id).spawned=true;break;
         case RescueRule:
             rescues=r.money!=0;rescueRevision=r.serial;
-            rescueUnlockAt=rescues && r.name[0] ? r.when+ruleLockSeconds : 0;
+            rescueUnlockAt=rescues && r.name[0] ? r.when+termSeconds(r.name,false) : 0;
             if(!rescues)incidents.clear();
             break;
         case Overturn:incidents.emplace(r.key,r);break;
         case Recovered:incidents.erase(r.key);break;
         case Penalty:
-            people.at(id).cash-=rescueFee;people.at(id).spent+=rescueFee;
+            if(!strncmp(r.name,"pool ",5))chargeRentalRescue(id);
+            else{people.at(id).cash-=rescueFee;people.at(id).spent+=rescueFee;}
             incidents.at(r.key).kind=Penalty;break;
         case Spawner:
             disableSpawner=r.money!=0;spawnerSerial=r.serial;
-            spawnerUnlockAt=disableSpawner && r.name[0] ? r.when+ruleLockSeconds : 0;
+            spawnerUnlockAt=disableSpawner && r.name[0] ? r.when+termSeconds(r.name,false) : 0;
+            break;
+        case AttachmentRule:
+            attached=r.money!=0;attachmentUnlockAt=attached?r.when+termSeconds(r.name,false):0;
             break;
         case Price:
             // The name field was unused for prices. 0.1.5 wrote its initial

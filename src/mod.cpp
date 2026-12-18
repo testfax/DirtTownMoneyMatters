@@ -6,6 +6,7 @@
 #include "rescue.hpp"
 #include "artwork.hpp"
 #include <mutex>
+#include <chrono>
 #include <cstdarg>
 #include "imgui_internal.h"
 #include "clipboard.hpp"
@@ -20,6 +21,8 @@ static const MLApi* api;
 static Layout layout;
 static std::atomic<bool> running=false;
 static std::recursive_mutex guard;
+// Never included in the contract, the host rules packet or the money ledger.
+static bool localNumbers=false;
 using Ptr=uintptr_t;
 #ifdef DMM_FIXTURE
 extern uintptr_t fixtureCode(U);
@@ -37,6 +40,7 @@ template<class T> T read(Ptr p){
 static bool copy(void* out,const void* in,size_t n){
     __try {memcpy(out,in,n);return true;}__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+#include "tag_view.hpp"
 struct Str {const char* data;size_t len;char extra[16];};
 struct Vec {Ptr start,end,cap;};
 // The board reads a range of 72-byte offers. The two Str fields are read-only
@@ -100,13 +104,14 @@ struct Steam {
         *this=Steam{};
         auto h=GetModuleHandleW(L"steam_api64.dll");
         if(!h)return;
-        auto u=Get(GetProcAddress(h,"SteamAPI_SteamUser_v023"));
-        // Both supported games import v017. Keep v018 as a fallback if
-        // a different Steam redistributable omits or cannot bind v017.
-        for(const char* symbol:{"SteamAPI_SteamFriends_v017","SteamAPI_SteamFriends_v018"}){
-            auto getFriends=Get(GetProcAddress(h,symbol));
-            if(getFriends && (friends=getFriends()))break;
-        }
+        auto accessor=[&](const char* prefix,U version)->Get{
+            if(!version || version>999)return nullptr;
+            char symbol[64]{};
+            snprintf(symbol,sizeof symbol,"%s%03u",prefix,version);
+            return Get(GetProcAddress(h,symbol));
+        };
+        auto u=accessor("SteamAPI_SteamUser_v",layout.steamUserVersion);
+        if(auto f=accessor("SteamAPI_SteamFriends_v",layout.steamFriendsVersion))friends=f();
         auto get=User(GetProcAddress(h,"SteamAPI_ISteamUser_GetSteamID"));
         localPersona=Me(GetProcAddress(h,"SteamAPI_ISteamFriends_GetPersonaName"));
         person=Persona(GetProcAddress(h,"SteamAPI_ISteamFriends_GetFriendPersonaName"));
@@ -156,6 +161,13 @@ struct CabPrompt {
     uint32_t paid=0;
 };
 static bool recoveryActions=false;
+static bool attachmentActions=false;
+using OpenAttachments=void(*)(Ptr,uint8_t);
+using ChooseAttachment=const char*(*)(Ptr,Ptr);
+using RequestAttachment=void(*)(Ptr,int,int,Ptr);
+static OpenAttachments oldAttachmentMenu[2];
+static ChooseAttachment oldAttachmentChoice;
+static RequestAttachment oldAttachmentRequest;
 struct StationCommand {
     Str model,part;
     uint8_t flags[6];
@@ -173,7 +185,45 @@ struct RecoveryCommand {
 };
 static bool rowsOf(const Vec&,size_t,size_t);
 #include "site_fleet.hpp"
+static bool rentalNative=false;
+static bool nativeToolFit(std::string_view machine,std::string_view tool){
+    auto& r=layout.rental;
+    if(!r.tools() || !r.detaches)return false;
+    if(tool=="tiltrotator")return machine=="excavator" && r.tilt();
+    SV a{tool.size(),tool.data()},b{machine.size(),machine.data()};
+    __try{
+        auto defs=code<Ptr(*)()>(r.definitions)();
+        return defs && code<bool(*)(const SV*,const SV*,Ptr)>(r.compatible)(&a,&b,defs);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+static thread_local Ptr dispatchKey=0;
+static thread_local const string* dispatchName=nullptr;
+static void saveRentalTimes(bool exit);
+static bool rentalVacant(const Rental&);
+static bool rentalMountEmpty(uint32_t,const Rental&);
+static void sampleRentals();
+static ToolLocation rentalToolLocation(uint32_t,const string&,const RentalTool&);
+static void moveRental(uint32_t,const Rental&,Kind);
 struct Runtime {
+    struct ShopFace {
+        ImDrawList* list=nullptr;
+        ImVec2 a{},b{};
+        ImU32 color=0;
+    } shopFace;
+    struct Piece {Ptr address;uint32_t lease;string instance;};
+    std::map<size_t,Piece> rentalPieces;
+    // The paint cache includes grouped parts and tools. Keep exactly one
+    // verified vehicle slot per contract hire for the nameplate pass.
+    struct RentalRoot {size_t index;Ptr address;};
+    std::map<uint32_t,RentalRoot> rentalRoots;
+    std::map<std::pair<uint32_t,string>,RentalRoot> rentalTools;
+    void clearRentalRoster(){rentalPieces.clear();rentalRoots.clear();rentalTools.clear();rentalRevision=0;}
+    std::map<uint32_t,uint32_t> missingLease;
+    struct Fitting {uint32_t start=0;bool requestedTilt=false,failed=false,requestedGate=false;};
+    std::map<uint32_t,Fitting> fitting;
+    size_t rentalRevision=0;
+    Ptr rentalRoster=0;
+    uint32_t rentalScan=0;
     SiteSweep siteFleet;
     bool multiplayerHost=false;
     RecoveryCommand command;
@@ -229,11 +279,23 @@ struct Runtime {
         }
     } wallet;
     Id atBoard=0,permit=0,readAt=0,refreshed=0;
+    bool stationVisible()const{return atBoard && frameNumber>=atBoard && frameNumber-atBoard<=1;}
     const char* waiting=nullptr;
-    Cash nativeEarned=-1;
-    int earnRemainder=5;
+    Id lastJobDraw=0;
     std::array<Id,slots> roster{};
     std::array<Id,slots> rate{};
+    // Do not create a ledger peer or an operator just to track a native join.
+    struct JoinWait {
+        Id id=0;
+        Ptr source=0,connection=0;
+        uint32_t mode=0;
+        Id nextSample=0;
+        Ptr actor=0;
+        U tick=0;
+        GroundPoint origin{};
+        bool attempted=false;
+    };
+    std::array<JoinWait,slots> waitingForMod{};
     std::map<string,Cash> shown;
     std::set<string> skipped;
     std::map<string,art::State> images;
@@ -277,9 +339,11 @@ static void eventLog(const char* format,...) noexcept{
 // Close this mod's warning in a frame, never from the world reset callback.
 static bool dismissWarning=false,dismissVersion=false;
 static void reset(){
+    tagView::history.enable(false);
     dismissWarning=dismissWarning || rt.view.ruleWarning;
     dismissVersion=dismissVersion || rt.view.versionPopup;
     if(rt.mouse)api->FreeMouse(mod,0);
+    if(rt.initialized)saveRentalTimes(true);
     if(rt.initialized)eventLog("SESSION_END revision=%zu",rt.g.book->journal.size());
     rt=Runtime{};
 }
@@ -319,7 +383,7 @@ static bool nativeCatalog(Vec* offers,SpanRows* registry){
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 // Both verified classifier callsites dereference a missing registry row in
-// the game (25c710534b58: +0x12e1f81). Keep the guard even when Enable is Off.
+// the game. Keep the guard even when Enable is Off.
 static uint8_t registryCategory(uint8_t type){return type==1?0:type==3?2:1;}
 static uint8_t nativeCategory(const char* id,size_t len){
     try{
@@ -640,7 +704,7 @@ static void latePrices(Session& g){
     if(!g.host || g.ordinary || !g.ready() || g.io || !g.todo.empty())return;
     for(auto& [id,item]:g.items)if(item.available && item.autoPriced() && !g.automatic.count(id)){
         auto specs=pricingInputs(g);
-        if(!specs.empty())g.io=Job::launch(g.path,{},std::move(specs),g.book->journal.size(),0,{},g.headerBytes,g.contractNumber);
+        if(!specs.empty())g.io=Job::launch(g.path,{},std::move(specs),g.book->journal.size(),0,{},g.headerBytes,g.contractNumber,MapOpen::Play,g.settings.priceMax);
         break;
     }
 }
@@ -784,6 +848,7 @@ template<int Exit>static void moneySave(Ptr owners,double value){
         std::lock_guard lock(guard);
         auto& w=rt.wallet;
         if(walletReady && rt.playing && (rt.site ? owners==rt.site+layout.owners : w.privateShop)){
+            saveRentalTimes(Exit);
             w.observe(rt.g);
             if constexpr(Exit){
                 w.ending=true;
@@ -832,6 +897,12 @@ static void syncWallet(Ptr world){
 }
 static const char* eventName(Kind k){
     switch(k){
+    case Deposit:return "POOL_DEPOSIT";case Hire:return "RENT";case HireLoose:return "RENT_LOOSE";case HirePart:return "RENT_ATTACHMENT";
+    case ToolDespawn:return "TOOL_DESPAWN";case ToolRespawn:return "TOOL_RESPAWN";
+    case ToolPlaced:return "TOOL_PLACED";case ToolFailed:return "TOOL_FAILED";
+    case RentalRespawn:return "RENTAL_RESPAWN";case RentalDespawn:return "RENTAL_DESPAWN";
+    case Dispatch:return "DISPATCH";case Placed:return "SPAWN_RENTAL";case Checkpoint:return "RENTAL_TIME";
+    case Restock:return "RENTAL_READY";case Expire:return "EXPIRE";case Returned:return "RETURNED";
     case FundingMultiplier:return "FUNDING_MULTIPLIER";
     case ContractStatus:return "CONTRACT_STATUS";
     case CompletedSave:return "COMPLETED_SAVE";
@@ -839,7 +910,7 @@ static const char* eventName(Kind k){
     case RemoveMap:return "REMOVE_MAP";
     case ContractMap:return "CONTRACT_MAP";
     case SystemMode:return "SYSTEM";
-    case Spawned:return "FIRST_VEHICLE";case RescueRule:return "RESCUES";
+    case Spawned:return "FIRST_VEHICLE";case RescueRule:return "RESCUES";case AttachmentRule:return "ATTACHED";
     case Overturn:return "RESCUE_START";case Penalty:return "RESCUE_CHARGE";case Recovered:return "RESCUE_CLEARED";
     case InheritedItem:return "FORWARDED_ITEM";case PriorDelivery:return "PRIOR_DELIVERY";
     case Join:return "JOIN";case Default:return "DEFAULT";case Start:return "START";
@@ -856,7 +927,7 @@ static void accountUpdates(Ptr world){
     if(!g.loaded || g.failure)return;
     if(rt.logEpoch!=g.epoch || rt.modeSeen!=b.modeRevision){
         rt.modeSeen=b.modeRevision;
-        rt.nativeEarned=-1;rt.earnRemainder=5;rt.nextObjectives=0;rt.emptySince=0;
+        g.income={};rt.lastJobDraw=0;rt.nextObjectives=0;rt.emptySince=0;
         rt.shown.clear();rt.atBoard=0;rt.view.history=false;
         rt.watch={};rt.missing.clear();rt.watched.clear();rt.reporting={};rt.reportAfter={};
         rt.cab={};rt.waitingVehicle.clear();rt.command={};
@@ -885,19 +956,30 @@ static void accountUpdates(Ptr world){
         else if(r.kind==Objectives)
             eventLog("OBJECTIVES revision=%u done=%u total=%u eligible=%d%s%s",r.serial,unsigned(r.money>>16),unsigned(r.money&65535),int(b.stage?b.contractForward && b.complete():b.eligible()),
                      r.money?"":b.stage?" unverified":" unverified forwarding_disabled",source);
+        else if(paidMove(r) || (r.kind==Penalty && !strncmp(r.name,"pool ",5)))
+            eventLog("RENTAL_RESCUE revision=%u action=%s vehicle=%s reason=%s fee=%.2f pool=%.2f%s",
+                r.serial,eventName(r.kind),r.key,r.name,rescueFee/100.,b.pool/100.,source);
+        else if((r.kind>=Placed && r.kind<=Returned) || rentalMove(r.kind) || toolMove(r.kind) || toolEvent(r.kind))
+            eventLog("%s revision=%u rental=%llu ticks=%lld instance=%s%s",eventName(r.kind),r.serial,
+                (unsigned long long)r.request,(long long)r.money,r.key,source);
         else if(r.kind==Price)
             eventLog("PRICE revision=%u item=%s amount=%.2f source=%s%s",r.serial,r.key,r.money/100.,
                 !strcmp(r.name,"game")?"game":(!strcmp(r.name,"auto")?"auto":"manual"),source);
-        else if(r.kind==Overturn)
-            eventLog("RESCUE_START revision=%u steam=%llu vehicle=%s cause=%s seconds=%lld deadline=%lld%s",r.serial,
+        else if(r.kind==Overturn){
+            char contact[64]{};
+            int x,z,grounded,wheels;
+            if(sscanf(r.name,"stuck %d %d %d %d",&x,&z,&grounded,&wheels)==4)
+                snprintf(contact,sizeof contact," grounded=%d/%d",grounded,wheels);
+            eventLog("RESCUE_START revision=%u steam=%llu vehicle=%s cause=%s seconds=%lld deadline=%lld%s%s",r.serial,
                 (unsigned long long)r.user,r.key,!strncmp(r.name,"stuck ",6)?"stuck":r.name[0]?r.name:"tipped",
-                (long long)r.money,(long long)(r.when+r.money),source);
+                (long long)r.money,(long long)(r.when+r.money),contact,source);
+        }
         else if(r.kind==Penalty)
             eventLog("RESCUE_CHARGE revision=%u steam=%llu vehicle=%s reason=%s amount=%.2f balance=%.2f%s",
                 r.serial,(unsigned long long)r.user,r.key,r.request?r.name:"timeout",r.money/100.,b.balance(r.user)/100.,source);
-        else if(r.kind==RescueRule || r.kind==Spawner)
+        else if(timedRule(r.kind))
             eventLog("%s revision=%u enabled=%d unlock_utc_seconds=%lld%s",eventName(r.kind),r.serial,int(r.money),
-                (long long)(r.money && r.name[0]?r.when+ruleLockSeconds:0),source);
+                (long long)(r.money && r.name[0]?r.when+termSeconds(r.name,false):0),source);
         else if(r.kind==FundingMultiplier)
             eventLog("FUNDING_MULTIPLIER revision=%u multiplier=%.2f%s",r.serial,r.money/10.,source);
         else if(r.kind==Forward || r.kind==SystemMode)
@@ -915,6 +997,71 @@ static void accountUpdates(Ptr world){
 }
 static bool bindUI(MLImGui&);
 #include "register.hpp"
+// A guest may open Escape while a pinned job is still drawing. Request
+// one refresh on appearance, even if no paid row is visible yet.
+struct JobPreview {
+    int players=0,funding=0;
+};
+static bool jobPreview(JobPreview& preview){
+    if(!running)return false;
+    std::lock_guard lock(guard);
+    auto& g=rt.g;
+    if(!rt.playing || !rt.initialized || !rt.site || rt.wallet.ending || g.ordinary ||
+       g.mismatch() || !g.accepting() || !(g.host?g.loaded:g.advertisedMode==1))return false;
+    if(!g.host){
+        auto now=GetTickCount64();
+        MLImGui context{};
+        auto gui=api->ImGui(&context)?static_cast<ImGuiContext*>(context.context):nullptr;
+        auto window=gui?gui->CurrentWindow:nullptr;
+        bool opening=window && window->RootWindow && window->RootWindow->Appearing;
+        if(opening || !rt.lastJobDraw || now-rt.lastJobDraw>250)g.refreshRoster=true;
+        rt.lastJobDraw=now;
+    }
+    if(g.ready()){
+        preview.players=g.host?g.payoutCrew().count:g.hostPlayerCount;
+        preview.funding=g.book->fundingTenths;
+    }
+    return true;
+}
+using JobAmount=Str*(*)(Str*,double);
+static JobAmount originalJobAmount=nullptr;
+// Only the currency token changes, including for a pinned job.
+static Str* jobAmount(Str* out,double dollars){
+    string label;
+    if(out && std::isfinite(dollars) && dollars>0 && dollars<1e11)try{
+        JobPreview p;
+        if(jobPreview(p))
+            label=p.players?ui::cash(Session::jobShare(llround(dollars*100),p.players,p.funding)):"...";
+    }catch(...){label.clear();}
+    if(label.empty())return originalJobAmount(out,dollars);
+    // The game destroys this temporary. Use the same verified native
+    // string initializer as the contract map path, including for long text.
+    *out=Str{};out->data=out->extra;
+    using Init=void(*)(Str*,const char*,size_t);
+    code<Init>(menu::binding.stringInit)(out,label.data(),label.size());
+    return out;
+}
+// Win64 passes the screen point as two packed floats in R8. Draw the
+// translated game hint untouched, followed by a single line in its style.
+using JobHint=void(*)(Ptr,int,ImVec2,const char*,float,ImU32);
+static JobHint originalJobHint=nullptr;
+static void jobHint(Ptr list,int style,ImVec2 pos,const char* text,float wrap,ImU32 ink){
+    originalJobHint(list,style,pos,text,wrap,ink);
+    if(!list || !text || !*text)return;
+    string line;
+    try{
+        JobPreview p;
+        if(!jobPreview(p))return;
+        line=p.players?ui::jobPayoutHint(p.players,p.funding):"Updating player count...";
+    }catch(...){return;}
+    const float height=code<float(*)(int)>(layout.jobHintHeight)(style);
+    if(!std::isfinite(height) || height<=0)return;
+    pos.y+=1.2f*height;
+    originalJobHint(list,style,pos,line.c_str(),wrap,ink);
+    // The game reserves the hint's space immediately after this call.
+    // Move the native cursor by one additional line so jobs scroll with it.
+    code<contract::MenuControls::Position>(menu::binding.position)(pos);
+}
 static bool start(Ptr graphics,Ptr renderer,int w,int h){
     bool result=oldStart(graphics,renderer,w,h);
     if(running && result)try{
@@ -976,7 +1123,12 @@ static bool ensure(Ptr world,bool* verifiedHost=nullptr){
         auto profile=localProfile();
         if(local)menu::pending=false;
         else menu::attach(world,me,profile,path,g);
-        g.rescueSupported=recoveryActions && api->Controlled && layout.baseCount && layout.machines && layout.simulators && layout.occupied;
+        g.rescueSupported=recoveryActions && api->Controlled && (layout.baseCount || layout.engine) &&
+            layout.machines && layout.simulators && layout.occupied;
+        g.attachmentSupported=attachmentActions;g.rentalSupported=rentalNative;g.rentalFit=nativeToolFit;
+        g.rentalVacant=rentalVacant;g.sampleRentals=sampleRentals;rt.view.moveRental=moveRental;
+        g.toolLocation=rentalToolLocation;g.emptyMount=rentalMountEmpty;
+        g.gateSupported=layout.rental.gate();
         g.profileSupported=walletReady && !profile.empty() && layout.writeOwned && layout.readCredits;
         g.begin(local==0,me,unique(),name,local,path,local==0?pricingInputs(g):valuation::Inputs{},profile);
         rt.initialized=true;rt.waiting=nullptr;
@@ -1002,7 +1154,43 @@ static bool ensure(Ptr world,bool* verifiedHost=nullptr){
 static bool permitted(Ptr world){
     return running && rt.initialized && rt.site==world && rt.g.ready();
 }
+static bool blockAttachmentSwitch(Ptr world,bool remote=false){
+    if(!running || !attachmentActions || !world)return false;
+    std::lock_guard lock(guard);
+    return rt.playing && rt.initialized && rt.site==world && !rt.wallet.ending &&
+           (!remote || rt.g.host) && (rt.g.blockQuickChange() || (!remote && rt.g.drivenLease));
+}
+template<int N>static void openAttachments(Ptr context,uint8_t input){
+    // The native builder supplies the world offset for this build.
+    if(running && attachmentActions && context && blockAttachmentSwitch(read<Ptr>(context+layout.attachments.world)))return;
+    oldAttachmentMenu[N](context,input);
+}
+static const char* chooseAttachment(Ptr world,Ptr key){
+    // The wheel might already be open when a rule arrives from the host.
+    if(blockAttachmentSwitch(world))return nullptr;
+    return oldAttachmentChoice(world,key);
+}
+static void requestAttachment(Ptr world,int slot,int machine,Ptr key){
+    // Check the rule on the host even during a guest's initial ledger replay.
+    if(blockAttachmentSwitch(world,true))return;
+    if(running && rentalNative){
+        std::lock_guard lock(guard);
+        if(world==rt.site && rt.g.host && rt.g.armed() && rt.rentalPieces.count(size_t(machine)))return;
+    }
+    oldAttachmentRequest(world,slot,machine,key);
+}
+// Native ownership can also mean "found on site". Personal vehicles and
+// deployed rental tools use the contract's purchase receipts instead.
+static bool purchaseOnly(const string& key){
+    auto& g=rt.g;
+    if(!g.inContract())return false;
+    auto item=g.items.find(key);
+    if(rentalModel(key) || (item!=g.items.end() && item->second.group==Category::Vehicles))return true;
+    for(auto& [id,l]:g.book->leases)if(!key.empty() && (l.part==key || l.tools.count(key)))return true;
+    return false;
+}
 // Every patched ownership lookup consumes its return only as an end-iterator comparison.
+#include "rental_station.hpp"
 template<int N>static Ptr lookup(Ptr tree,const char* ptr,size_t n){
     if(!running)return oldLookup[N](tree,ptr,n);
     // Preserve the prior loader callback exactly once. Only the result for
@@ -1012,9 +1200,11 @@ template<int N>static Ptr lookup(Ptr tree,const char* ptr,size_t n){
     try{
         std::lock_guard lock(guard);
         if(!normalShop() && rt.site && tree==rt.site+layout.owners && n && n<128){
+            if(N<3 && stationRental)return tree+8; // owned equipment can still be rented
             auto k=bounded(ptr,n);
             auto it=rt.g.items.find(k);
-            if(it!=rt.g.items.end() && !(permitted(rt.site) && rt.g.book->useGameAccess(it->second,rt.g.self)))
+            if((N<3 && purchaseOnly(k)) ||
+               (it!=rt.g.items.end() && !(permitted(rt.site) && rt.g.book->useGameAccess(it->second,rt.g.self))))
                 return permitted(rt.site) && rt.g.book->owns(rt.g.self,k)?tree:tree+8;
         }
     }catch(...){return tree+8;}
@@ -1025,7 +1215,8 @@ template<int N>static bool listed(Ptr world,Ptr key){
         std::lock_guard lock(guard);
         auto k=keyOf(key);
         auto it=rt.g.items.find(k);
-        if(!normalShop() && rt.site==world && it!=rt.g.items.end() && !(permitted(world) && rt.g.book->useGameAccess(it->second,rt.g.self)))
+        if(!normalShop() && rt.site==world && (purchaseOnly(k) ||
+           (it!=rt.g.items.end() && !(permitted(world) && rt.g.book->useGameAccess(it->second,rt.g.self)))))
             return permitted(world) && rt.g.book->owns(rt.g.self,k);
     }catch(...){return false;}
     return oldList[N](world,key);
@@ -1034,6 +1225,7 @@ static const char* check(Ptr world,int slot,Ptr key){
     if(running)try{
         std::lock_guard lock(guard);
         if(!normalShop() && world==rt.site && rt.g.host){
+            if(dispatchKey && dispatchKey==key && permitted(world))return oldCheck(world,slot,key);
             auto k=keyOf(key);
             if(rt.g.items.count(k)){
                 Id buyer=slot?identity(world,slot):rt.g.self;
@@ -1080,15 +1272,23 @@ struct Prices {
             auto it=g.items.find(key);
             if(it==g.items.end())return false;
             Cash cost=b.price(it->second);
+            bool noCharge=false;
+            if(stationRental){
+                const auto& item=it->second;
+                bool supported=g.rentalOffer(*rt.view.company,item);
+                auto company=rt.view.company;
+                noCharge=supported && ((!company->byPrice() && b.includedTool(item)) || b.freeTool(item,*company));
+                cost=supported?b.rentalPrice(item,g.rentalPlayers(),company):0;
+            }
             // A missing host quote or a deliberate zero never reaches SHOP.
             // Keep prior unlocks and F2 configuration independent of sale status.
-            if(cost<=0 || !g.ready()){data.groups.erase(key);continue;}
+            if((cost<=0 && !noCharge) || !g.ready()){data.groups.erase(key);continue;}
             rt.shown.emplace(key,cost);
             row.cost=float(cost/100.0);
             rows[count++]=row;
         }
         rows.resize(count);
-        if(rows.empty())return false;
+        if(rows.empty() && !stationRental)return false;
         // The Forward Station filters these private rows by category in order.
         // Keep the catalog order on ties. Two different cent prices can round
         // to the same float on expensive machines, so compare the quotes too.
@@ -1146,23 +1346,33 @@ static int board(Ptr renderer,Ptr world,Ptr menu,unsigned mode){
     if(!running)return oldBoard(renderer,world,menu,mode);
     std::lock_guard lock(guard);
     Prices prices;
+    RentalPass pass;
     bool prepared=false;
     try{
-        if(ensure(world))prepared=prices.set(world);
+        if(ensure(world)){
+            if(mode&1)rt.view.closeRental();
+            if(rt.view.rentalPage && !pass.enter(menu))rt.view.closeRental();
+            prepared=prices.set(world);
+        }
     }catch(...){rt.g.failure=true;}
     if(normalShop()){
         rt.atBoard=0;rt.shown.clear();
         NativeShopScope native;
         return oldBoard(renderer,world,menu,mode);
     }
-    rt.atBoard=GetTickCount64();rt.renderer=renderer;
+    // Match this board pass to its frame callback. Guest loading can
+    // stall a single rendered frame for any amount of wall time.
+    rt.atBoard=rt.frameNumber+1;rt.renderer=renderer;
     if(!prepared){prices.restore();boardOffers=nullptr;boardGroups=nullptr;rt.shown.clear();}
-    return oldBoard(renderer,world,menu,mode);
+    int result=oldBoard(renderer,world,menu,mode);
+    pass.finish();
+    return result;
 }
 static bool buy(Ptr world,Ptr raw){
     if(!running)return oldBuy(world,raw);
     std::lock_guard lock(guard);
     if(normalShop())return oldBuy(world,raw);
+    if(stationRental)return false;
     try{
         auto k=keyOf(raw);
         if(!permitted(world) || !rt.shown.count(k) || !rt.g.items.count(k)){
@@ -1214,6 +1424,7 @@ static bool receive(Ptr net,Ptr world,Ptr peer,const Vec* packet){
             if(!remote.source)eventLog("VERSION_HELLO slot=%d steam=%llu host=%s guest=%s",
                 slot,(unsigned long long)id,g.version.text().c_str(),m.version.text().c_str());
             remote.source=peer;remote.connection=connection;
+            rt.waitingForMod[slot]={};
         }
         if(g.incompatible(remote))g.online[slot]=0;
         if(m.type==TipReport && g.reports[slot].at==g.current && g.reports[slot].driver==id &&
@@ -1255,36 +1466,163 @@ static bool nativeKick(Ptr net,Ptr world,int slot){
         return code<Kick>(layout.kickPlayer)(net,world,slot,false);
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-static void removeAcknowledged(Ptr net,Ptr world,int slot){
+static bool canKick(Ptr net,Ptr world,int slot,Id id,Ptr source,Ptr connection){
     auto& g=rt.g;
     if(slot<=0 || slot>=layout.playerSlots || !rt.multiplayerHost || rt.wallet.ending ||
        rt.site!=world || !rt.playing || !g.host || g.local!=0 || !read<uint8_t>(net+layout.host) ||
        !read<uint8_t>(world+layout.netActive) || !read<uint8_t>(world+layout.netHost) ||
-       read<int>(world+layout.local)!=0)return;
-    auto& p=g.peers[slot];
+       read<int>(world+layout.local)!=0)return false;
     int local=-1;
-    if(!g.incompatible(p) || !p.noticeSent || !p.acknowledged || p.kickAttempted ||
-       !p.source || !p.connection || !p.challenge || !p.nonce || !api->Session(&local) || local!=0 ||
-       p.id==g.self || p.id!=identity(world,slot) || p.id!=rt.roster[slot])return;
+    if(!source || !connection || !id || !api->Session(&local) || local!=0 ||
+       id==g.self || id!=identity(world,slot) || id!=rt.roster[slot])return false;
     // The native action selects by slot alone. Require a unique live peer
     // with the original connection immediately before entering that routine.
     auto a=read<Ptr>(net+layout.peerList),b=read<Ptr>(net+layout.peerList+8);
-    if(!a || b<=a || (b-a)%8 || b-a>512)return;
+    if(!a || b<=a || (b-a)%8 || b-a>512)return false;
     bool found=false;
     for(Ptr off=a;off<b;off+=8){
         Ptr peer=read<Ptr>(off);
-        if(!peer)return;
+        if(!peer)return false;
         if(read<int>(peer+layout.peerSlot)!=slot)continue;
-        if(found || peer!=p.source || read<Ptr>(peer)!=p.connection || read<uint8_t>(peer+layout.peerClosed))return;
+        if(found || peer!=source || read<Ptr>(peer)!=connection || read<uint8_t>(peer+layout.peerClosed))return false;
         found=true;
     }
-    if(!found)return;
+    return found;
+}
+static void removeAcknowledged(Ptr net,Ptr world,int slot){
+    auto& g=rt.g;
+    if(slot<=0 || slot>=layout.playerSlots)return;
+    auto& p=g.peers[slot];
+    if(!g.incompatible(p) || !p.noticeSent || !p.acknowledged || p.kickAttempted ||
+       !p.challenge || !p.nonce || !canKick(net,world,slot,p.id,p.source,p.connection))return;
     p.kickAttempted=true;
     const auto id=p.id;
     bool kicked=layout.kickPlayer && nativeKick(net,world,slot);
     eventLog("VERSION_OK slot=%d steam=%llu kick=%s",slot,(unsigned long long)id,kicked?"sent":"unavailable");
     if(!kicked){
         auto text=string("Money Matters version mismatch. Please kick the guest in slot ")+std::to_string(slot)+" manually.";
+        api->Toast(text.c_str());
+    }
+}
+static bool requireMod(){
+    const auto& g=rt.g;
+    return rt.playing && rt.multiplayerHost && !rt.wallet.ending && g.host && !g.local &&
+           !g.ordinary && g.ready() && g.accepting();
+}
+static bool recordsPending(Ptr peer){
+    Id pending=0;
+    return !layout.peerRecords || !copy(&pending,(const void*)(peer+layout.peerRecords),sizeof pending) || pending;
+}
+static bool rowsOf(const Vec& v,size_t stride,size_t n){
+    return stride && v.start && v.end>=v.start && v.cap>=v.end && (v.end-v.start)%stride==0 &&
+        (v.end-v.start)/stride>=n && (v.end-v.start)/stride<=65536;
+}
+struct PlayerFrame {
+    Ptr actor=0;
+    U tick=0;
+    GroundPoint point{};
+};
+// Only the native state receiver appends to these histories. A preallocated
+// walker, roster entry, ping, or completed download does not advance them.
+// Read guest simulation positions, never host interpolation or a spawn pose.
+static PlayerFrame playerFrame(Ptr world,int slot){
+    const auto& f=layout.playerFrames;
+    if(!f || slot<=0 || slot>=layout.playerSlots)return {};
+    Ptr first=0;
+    const auto list=read<Vec>(world+layout.machines);
+    if(!rowsOf(list,sizeof(Ptr),1) || !copy(&first,(const void*)(world+f.firstWalker),sizeof first))return {};
+    const auto n=(list.end-list.start)/sizeof(Ptr);
+    if(first>=n || size_t(slot)>=n-first)return {};
+    const auto sim=read<Vec>(world+layout.simulators);
+    const auto histories=read<Vec>(world+f.histories);
+    if(!rowsOf(sim,sizeof(int),n) || !rowsOf(histories,sizeof(Vec),n))return {};
+    auto latest=[&](size_t index)->PlayerFrame{
+        if(read<int>(sim.start+index*sizeof(int))!=slot)return {};
+        auto actor=read<Ptr>(list.start+index*sizeof(Ptr));
+        auto frames=read<Vec>(histories.start+index*sizeof(Vec));
+        if(!actor || !rowsOf(frames,f.stride,1))return {};
+        const auto row=frames.end-f.stride;
+        const U tick=read<U>(row);
+        struct Position { double x,y,z; } pos{};
+        if(!tick || !copy(&pos,(const void*)(row+f.position),sizeof pos) ||
+           !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
+           std::abs(pos.x)>=1e7 || std::abs(pos.z)>=1e7)return {};
+        return {actor,tick,{pos.x,pos.z,true}};
+    };
+    // A player may drive immediately. An unoccupied machine can share
+    // the simulator, so its motion alone must never count for a player.
+    if(layout.occupied){
+        auto seats=read<Vec>(world+layout.occupied);
+        if(rowsOf(seats,1,n)){
+            for(size_t i=0;i<n;i++){
+                if(i>=first && i-first<size_t(layout.playerSlots))continue;
+                if(read<uint8_t>(seats.start+i)==1 && read<int>(sim.start+i*sizeof(int))==slot)
+                    return latest(i);
+            }
+        }
+    }
+    return latest(first+slot);
+}
+static constexpr double joinDistance=10.;
+static bool movedEnough(const Runtime::JoinWait& wait,const PlayerFrame& frame){
+    return wait.origin.valid && frame.point.valid && frame.actor==wait.actor &&
+           frame.tick>wait.tick && frame.point.squaredDistance(wait.origin)>=joinDistance*joinDistance;
+}
+static bool missingMod(int slot,Id id,Ptr peer,Ptr conn,bool enforce){
+    auto& wait=rt.waitingForMod[slot];
+    auto& g=rt.g;
+    // Any accepted Hello, including a different release, has its own path.
+    // Never convert a lost heartbeat or time spent reading the OK dialog
+    // into a missing-mod removal.
+    if(!enforce || g.peers[slot].source || !layout.playerFrames || recordsPending(peer)){
+        wait={};
+        return false;
+    }
+    const bool newJoin=wait.id!=id || wait.source!=peer || wait.connection!=conn || wait.mode!=g.book->modeRevision;
+    if(newJoin){
+        wait={id,peer,conn,g.book->modeRevision};
+        eventLog("WAIT_FOR_PLAYER slot=%d steam=%llu",slot,(unsigned long long)id);
+    }
+    if(wait.attempted || g.current<wait.nextSample)return false;
+    wait.nextSample=g.current+100;
+    const auto frame=playerFrame(rt.site,slot);
+    // No deadline. Fresh connections and switches between walking and
+    // driving get their own origin. A seat change cannot count as travel.
+    if(newJoin && frame.actor){
+        // The slot may still hold the previous connection's last position.
+        wait.actor=frame.actor;
+        wait.tick=frame.tick;
+        return false;
+    }
+    if(!wait.origin.valid && frame.actor==wait.actor && frame.tick==wait.tick)return false;
+    if(!frame.actor || !wait.origin.valid || frame.actor!=wait.actor || frame.tick<wait.tick){
+        wait.actor=frame.actor;
+        wait.tick=frame.tick;
+        wait.origin=frame.point;
+        if(frame.actor)eventLog("WAIT_FOR_MOD slot=%d steam=%llu movement_m=10",slot,(unsigned long long)id);
+        return false;
+    }
+    if(movedEnough(wait,frame))return true;
+    wait.tick=frame.tick;
+    return false;
+}
+static void removeMissingMod(Ptr net,Ptr world,int slot){
+    if(slot<=0 || slot>=layout.playerSlots || !requireMod())return;
+    auto& g=rt.g;
+    auto& wait=rt.waitingForMod[slot];
+    if(!wait.id || wait.attempted || wait.mode!=g.book->modeRevision ||
+       g.peers[slot].source || !canKick(net,world,slot,wait.id,wait.source,wait.connection) ||
+       recordsPending(wait.source) || !movedEnough(wait,playerFrame(world,slot)))return;
+    const auto id=wait.id;
+    auto name=steam.name(id);
+    if(placeholder(name))name="Guest in slot "+std::to_string(slot);
+    wait.attempted=true;
+    bool kicked=layout.peerRecords && layout.kickPlayer && nativeKick(net,world,slot);
+    eventLog("MISSING_MOD slot=%d steam=%llu kick=%s name=%s",slot,(unsigned long long)id,
+             kicked?"sent":"unavailable",name.c_str());
+    if(kicked)rt.view.kickedForMissingMod(name,g.current);
+    else {
+        auto text="Money Matters not detected for "+name+". Please kick slot "+std::to_string(slot)+" manually.";
         api->Toast(text.c_str());
     }
 }
@@ -1296,6 +1634,10 @@ static void transmit(Ptr net,Ptr world){
     Ptr a=read<Ptr>(net+layout.peerList),b=read<Ptr>(net+layout.peerList+8);
     if(b<a || (b-a)%8 || b-a>512 || (!a && b))return;
     std::array<Id,slots> active{};active[g.local]=g.self;
+    std::array<Ptr,slots> connections{};
+    const bool enforce=requireMod();
+    std::array<int,slots> expired{};
+    int expiredCount=0;
     int removeSlot=0;
     for(Ptr off=a;off<b;off+=8){
         Ptr peer=read<Ptr>(off);if(!peer)continue;
@@ -1314,6 +1656,7 @@ static void transmit(Ptr net,Ptr world){
             }
             auto& remote=g.peers[i];
             if(remote.source && (remote.source!=peer || remote.connection!=conn || remote.id!=id))remote={};
+            if(missingMod(i,id,peer,conn,enforce))expired[expiredCount++]=i;
             if(g.incompatible(remote) && remote.acknowledged && !remote.kickAttempted && !removeSlot)
                 removeSlot=i;
             // Only query the host's Steam cache for unresolved connections.
@@ -1324,7 +1667,26 @@ static void transmit(Ptr net,Ptr world){
                     g.identify(id,steam.name(id));
                 rt.retryName[i]=g.current+5000;
             }
-            if(g.forGuest(i,m)){
+            connections[i]=conn;
+        }else if(!i && g.forHost(m)){
+            bool ok=sendFrame(conn,m);
+            if(m.type==AcceptRecovery)eventLog("RECOVERY_REQUEST_TX vehicle=%s incident=%u action=%s %s",m.key,m.total,m.name,ok?"submitted":"send_failed");
+            if(m.type==TipReport)eventLog("RESCUE_REPORT_TX vehicle=%s %s",m.key,ok?"submitted":"send_failed");
+        }
+    }
+    if(g.host){
+        for(int i=1;i<slots;i++){
+            if(rt.roster[i] && rt.roster[i]!=active[i])eventLog("DISCONNECTED slot=%d steam=%llu",i,(unsigned long long)rt.roster[i]);
+            if(!active[i]){g.peers[i]={};rt.waitingForMod[i]={};}
+        }
+        g.online=rt.roster=active;
+        // Finish scanning before sending state. A later slot may have
+        // disconnected or changed identity since the previous pump.
+        const auto players=g.payoutCrew().count;
+        for(int i=1;i<layout.playerSlots;++i)if(connections[i]){
+            const auto id=active[i],conn=connections[i];
+            Message m;
+            if(g.forGuest(i,m,players)){
                 bool ok=sendFrame(conn,m);
                 g.dispatched(i,m,ok);
                 for(unsigned j=0;j<m.count;j++)if(m.rows[j].kind==SystemMode)
@@ -1339,34 +1701,36 @@ static void transmit(Ptr net,Ptr world){
                     api->Log(mod,"F10 TX guest slot %d revision %u %s (%s)",i,m.rows[j].serial,
                              m.rows[j].money?"block":"allow",ok?"submitted":"send failed");
             }
-        }else if(!i && g.forHost(m)){
-            bool ok=sendFrame(conn,m);
-            if(m.type==AcceptRecovery)eventLog("RECOVERY_REQUEST_TX vehicle=%s incident=%u action=%s %s",m.key,m.total,m.name,ok?"submitted":"send_failed");
-            if(m.type==TipReport)eventLog("RESCUE_REPORT_TX vehicle=%s %s",m.key,ok?"submitted":"send_failed");
         }
-    }
-    if(g.host){
-        for(int i=1;i<slots;i++){
-            if(rt.roster[i] && rt.roster[i]!=active[i])eventLog("DISCONNECTED slot=%d steam=%llu",i,(unsigned long long)rt.roster[i]);
-            if(!active[i])g.peers[i]={};
-        }
-        g.online=rt.roster=active;
+        // A mismatched peer still needs a connection for VersionNotice.
+        // payoutCrew already excludes it independently of this cleanup.
         for(int i=1;i<layout.playerSlots;i++)if(g.incompatible(g.peers[i]))g.online[i]=0;
         if(removeSlot)removeAcknowledged(net,world,removeSlot);
+        // The native kick can mutate the vector. Revalidate every candidate
+        // separately after finishing the roster walk.
+        for(int j=0;j<expiredCount;++j)removeMissingMod(net,world,expired[j]);
     }
 }
 template<int N>static void pump(Ptr net,Ptr world){
     oldPump[N](net,world);
     if(running)try{transmit(net,world);}catch(...){}
 }
-static bool rowsOf(const Vec& v,size_t stride,size_t n){
-    return stride && v.start && v.end>=v.start && v.cap>=v.end && (v.end-v.start)%stride==0 &&
-        (v.end-v.start)/stride>=n && (v.end-v.start)/stride<=65536;
-}
 struct Axis {float x,y,z,padding;};
-static bool chassisUp(Ptr machine,double& y,GroundPoint* location=nullptr){
+struct WorldPoint {double x,y,z,pad=0;};
+struct Chassis {
+    Ptr body=0;
+    const Layout::Basis* layout=nullptr;
+    bool position(WorldPoint& point)const{
+        if(!body || !layout->position)return false;
+        WorldPoint p{};
+        if(!copy(&p,(const void*)(body+layout->position),sizeof(double)*3) ||
+           !(std::abs(p.x)<1e7 && std::abs(p.y)<1e7 && std::abs(p.z)<1e7))return false;
+        point=p;return true;
+    }
+};
+static Chassis chassisOf(Ptr machine){
     const Ptr table=read<Ptr>(machine);
-    if(table<=Ptr(api->game) || table-Ptr(api->game)>UINT32_MAX)return false;
+    if(table<=Ptr(api->game) || table-Ptr(api->game)>UINT32_MAX)return {};
     for(size_t k=0;k<layout.baseCount;k++){
         const auto& b=layout.bases[k];
         if(b.table!=table-Ptr(api->game))continue;
@@ -1374,25 +1738,26 @@ static bool chassisUp(Ptr machine,double& y,GroundPoint* location=nullptr){
         if(b.bodies){
             const Ptr spec=read<Ptr>(machine+b.spec);
             const auto bodies=read<Vec>(machine+b.bodies);
-            if(!spec)return false;
+            if(!spec)return {};
             auto articulated=read<uint8_t>(spec+b.articulated);
-            if(articulated>1)return false;
+            if(articulated>1)return {};
             int root=articulated?read<int>(spec+b.index):0;
-            if(root<0 || root>4096 || !rowsOf(bodies,b.stride,size_t(root)+1))return false;
+            if(root<0 || root>4096 || !rowsOf(bodies,b.stride,size_t(root)+1))return {};
             body=bodies.start+size_t(root)*b.stride;
         }
-        const Axis up=read<Axis>(body+b.up);
-        const float norm=up.x*up.x+up.y*up.y+up.z*up.z;
-        if(!std::isfinite(norm) || norm<.98f || norm>1.02f)return false;
-        if(location && b.position){
-            struct Position {double x,y,z;};
-            Position p{};
-            if(copy(&p,(const void*)(body+b.position),sizeof p) && std::isfinite(p.x) &&
-               std::isfinite(p.z) && std::abs(p.x)<1e7 && std::abs(p.z)<1e7)*location={p.x,p.z,true};
-        }
-        y=up.y/std::sqrt(norm);return true;
+        return {body,&b};
     }
-    return false;
+    return {};
+}
+static bool chassisUp(Ptr machine,double& y,GroundPoint* location=nullptr){
+    auto chassis=chassisOf(machine);
+    if(!chassis.body || !chassis.layout->up)return false;
+    const Axis up=read<Axis>(chassis.body+chassis.layout->up);
+    const float norm=up.x*up.x+up.y*up.y+up.z*up.z;
+    if(!std::isfinite(norm) || norm<.98f || norm>1.02f)return false;
+    WorldPoint p{};
+    if(location && chassis.position(p))*location={p.x,p.z,true};
+    y=up.y/std::sqrt(norm);return true;
 }
 // Mirror the engine-flooded test in both the game's respawn hint and
 // its machine telemetry. The engine being switched off is insufficient.
@@ -1406,6 +1771,19 @@ static void conditionOf(Ptr m,const Vec& inputs,size_t index,bool driven,Conditi
             state.engineKnown=true;state.flooded=!mode && probes>0 && warm<=0;
         }
     }
+    // Keep observing contact after a driver steps off. Unknown data neither
+    // counts as a new contact nor proves the machine is still stranded.
+    if(layout.wheelContacts){
+        auto v=read<Vec>(m+layout.wheelContacts);
+        if(rowsOf(v,1,1) && v.end-v.start<=128){
+            uint8_t values[128];
+            size_t n=v.end-v.start;
+            if(copy(values,(const void*)v.start,n) && std::all_of(values,values+n,[](auto x){return x<=1;})){
+                state.grounded=int(std::count(values,values+n,uint8_t(1)));
+                state.wheels=int(n);
+            }
+        }
+    }
     if(!driven || !state.point.valid || !layout.drivingInputs || !layout.parkReleased ||
        read<uint8_t>(m+layout.parkReleased)!=1 || !rowsOf(inputs,layout.inputStride,index+1))return;
     // The game's resolved per-vehicle axes work across key bindings,
@@ -1415,7 +1793,13 @@ static void conditionOf(Ptr m,const Vec& inputs,size_t index,bool driven,Conditi
     for(int k:{0,4,5,12,13})if(!std::isfinite(axis[k]) || std::abs(axis[k])>1.01f)return;
     if(std::abs(axis[4])>.1f || std::abs(axis[5])>.1f)return;
     bool tracks=std::abs(axis[12])>.1f || std::abs(axis[13])>.1f;
-    state.driving=tracks?axis[12]*axis[13]>0 && std::abs(axis[12]+axis[13])>=1.f:std::abs(axis[0])>=.5f;
+    if(tracks && axis[12]*axis[13]<0)return;
+    // An unsupported wheel can keep turning with the pedal released.
+    // The motion test also requires sustained loss of ground contact.
+    float treads=0;
+    state.spinning=layout.treadSpeed && copy(&treads,(const void*)(m+layout.treadSpeed),sizeof treads) &&
+                  std::isfinite(treads) && std::abs(treads)>=.5f && std::abs(treads)<500;
+
 }
 // The game names individual machines with a numeric suffix. Prefer an
 // exact catalog ID, then remove just that instance suffix.
@@ -1426,13 +1810,17 @@ static const Item* vehicleType(const Session& g,const string& instance){
         if(n!=string::npos && n+1<instance.size() && instance.find_first_not_of("0123456789",n+1)==string::npos)
             found=g.items.find(instance.substr(0,n));
     }
+    // Keep an older, already spawned rental recognizable to the rescue monitor.
+    if(found==g.items.end())for(auto& [id,l]:g.book->leases){
+        if(!l.instance.empty() && l.instance==instance){found=g.items.find(l.model);break;}
+    }
     return found!=g.items.end() && found->second.group==Category::Vehicles?&found->second:nullptr;
 }
 static bool controllingVehicle(Ptr world){
     return layout.controlledIndex && layout.controlledKind && layout.vehicleKind &&
         read<U>(world+layout.controlledKind)==layout.vehicleKind;
 }
-static void monitorVehicles(Ptr world){
+static void monitorVehicles(Ptr world,bool preflight=false){
     auto& g=rt.g;
     if(!g.accepting() || !g.ready() || !layout.machines)return;
     auto& watch=rt.watch;
@@ -1452,8 +1840,8 @@ static void monitorVehicles(Ptr world){
     const Ptr current=api->Controlled?api->Controlled(world):0;
     const int driven=controllingVehicle(world)?read<int>(world+layout.controlledIndex):-1;
     const bool indexed=driven>=0 && size_t(driven)<n;
-    // Only resolve names for a seated vehicle or an existing timer. A
-    // one-second sweep rematches incidents after a save reload or reindex.
+    // Deployed rental machines stay under host observation after exit.
+    // A preflight can precede the next roster refresh after placement.
     bool sweep=g.host && !g.book->incidents.empty() && g.current>=rt.nextRoster;
     if(sweep)rt.nextRoster=g.current+1000;
     std::set<Ptr> watched;
@@ -1463,7 +1851,8 @@ static void monitorVehicles(Ptr world){
         const int simulator=remote?read<int>(sims.start+4*i):-1;
         bool local=indexed?i==size_t(driven):m==current;
         int seat=local?g.local:(simulator>0 && simulator<layout.playerSlots && read<uint8_t>(seated.start+i)==1?simulator:-1);
-        if(seat<0 && !sweep && !rt.watched.count(m))continue;
+        bool rented=g.host && (preflight || rt.rentalPieces.count(i));
+        if(seat<0 && !rented && !sweep && !rt.watched.count(m))continue;
         auto instance=keyOf(m+8);
         if(instance.empty())continue;
         auto type=vehicleType(g,instance);
@@ -1472,7 +1861,8 @@ static void monitorVehicles(Ptr world){
         // also appears in Controlled(), so that pointer alone is insufficient.
         if(!type && !(local && indexed) && !(seat>0 && seat!=g.local) &&
            !watch.vehicles.count(instance) && !g.book->incidents.count(instance))continue;
-        if(seat<0 && !g.book->incidents.count(instance)){
+        auto lease=rented?g.book->leaseFor(instance):0;
+        if(seat<0 && !lease && !g.book->incidents.count(instance)){
             auto seen=watch.vehicles.find(instance);
             if(seen==watch.vehicles.end() || g.current-seen->second.drivenAt>2500)continue;
         }
@@ -1480,9 +1870,11 @@ static void monitorVehicles(Ptr world){
         rt.missing.erase(instance);
         Id driver=seat<0?0:seat==g.local?g.self:identity(world,seat);
         if(seat>=0 && (!driver || g.online[seat]!=driver))continue;
-        Condition state;double y=0;
+        // The engine lives on the machine, independently of the chassis.
+        // Missing or unrecognized body data must never stand in for a tilt.
+        Condition state;double y=NAN;
         bool pose=chassisUp(m,y,&state.point);
-        if(pose)conditionOf(m,inputs,i,driver!=0,state);
+        conditionOf(m,inputs,i,driver!=0,state);
         double kg=0;
         if(g.host){
             const auto& model=type?type->key:instance;
@@ -1495,8 +1887,7 @@ static void monitorVehicles(Ptr world){
                 seat,(unsigned long long)driver,instance.c_str(),pose?"ok":"unknown",y,
                 !state.engineKnown?"unknown":state.flooded?"flooded":"ok",state.point.valid?"ok":"unknown",kg);
         }
-        if(!pose)continue;
-        watch.observe(g,instance,y,seat,driver,kg,state);
+        watch.observe(g,instance,y,seat,driver,kg,state,lease?g.book->leases.at(lease).operatorId:0);
     }
     rt.watched.swap(watched);watch.sweep(g);
     if(!g.rescueActive() || g.book->incidents.empty())rt.missing.clear();
@@ -1512,6 +1903,12 @@ static void monitorVehicles(Ptr world){
     }
 }
 
+static void sampleRentals(){
+    if(!rt.site || !rt.g.host)return;
+    rt.nextRescue=0;
+    monitorVehicles(rt.site,true);
+}
+
 // Defer the game's own action until a committed charge returns from the
 // host. Keep copies of the station strings, never pointers into the UI.
 static int stationIndex(Ptr world,const StationCommand& cmd){
@@ -1525,6 +1922,70 @@ static string vehicleKey(Ptr world,int index){
     if(index<0 || !rowsOf(v,sizeof(Ptr),size_t(index)+1))return {};
     Ptr machine=read<Ptr>(v.start+sizeof(Ptr)*size_t(index));
     return machine?keyOf(machine+8):string{};
+}
+#include "rental_world.hpp"
+// Match the camera and 32-byte world vector consumed by the native
+// multiplayer nameplate helper. It rejects points behind the camera.
+using ProjectPoint=bool(*)(Ptr,const WorldPoint*,float,float,ImVec2*);
+static bool rentalPixel(Ptr world,WorldPoint p,const double* player,double height,ImVec2 size,ImVec2& pixel,const tagView::View* view){
+    double x=p.x-player[0],y=p.y-player[1],z=p.z-player[2];
+    if(!(x*x+y*y+z*z<=rentalTagDistance*rentalTagDistance) || !layout.camera || !layout.project)return false;
+    p.y+=height+.35;
+    // An off-screen result from a valid final view is authoritative.
+    // Falling back per point would put ghost tags in the untracked view.
+    if(view)return view->pixel(p.x,p.y,p.z,size,pixel);
+    __try{
+        if(!code<ProjectPoint>(layout.project)(world+layout.camera,&p,size.x,size.y,&pixel))return false;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    return pixel.x>=0 && pixel.y>=0 && pixel.x<size.x && pixel.y<size.y;
+}
+static void drawRentalNumbers(Ptr world,float scale,ImFont* font){
+    auto& g=rt.g;
+    double player[3]{};
+    if(!font || !api->PlayerPos || !api->PlayerPos(world,player))return;
+    auto machines=read<Vec>(world+layout.machines);
+    auto size=ImGui::GetIO().DisplaySize;
+    auto draw=ImGui::GetBackgroundDrawList();
+    float s=std::clamp(scale,.6f,2.f);
+    ImGui::PushFont(font,16*s);
+    tagView::View sample;
+    auto view=tagView::current(world,sample)?&sample:nullptr;
+    auto tag=[&](Ptr object,const string& model,const string& label,bool tool){
+        WorldPoint center{};
+        if(label.empty() || !chassisOf(object).position(center))return;
+        auto quote=g.automatic.find(model);
+        auto spec=quote==g.automatic.end()?valuation::estimate(model):quote->second.spec;
+        double height=tool?std::clamp(spec.height*.5,.45,2.):std::clamp(spec.height,1.,12.);
+        ImVec2 a{};
+        if(!rentalPixel(world,center,player,height,size,a,view))return;
+        auto text=ImGui::CalcTextSize(label.c_str());
+        float hw=text.x*.5f+8*s,h=text.y+7*s;
+        if(a.x<hw || a.x+hw>size.x || a.y<h+5*s)return;
+        draw->AddRectFilled({a.x-hw,a.y-h-5*s},{a.x+hw,a.y-5*s},IM_COL32(20,34,32,225),3*s);
+        draw->AddTriangleFilled({a.x-5*s,a.y-5*s},{a.x+5*s,a.y-5*s},a,IM_COL32(43,166,161,255));
+        draw->AddText({a.x-text.x*.5f,a.y-h-2*s},IM_COL32_WHITE,label.c_str());
+    };
+    // Recheck address and name on every draw. Detachment can happen
+    // between roster refreshes, independently of the lease transaction.
+    for(const auto& [id,root]:rt.rentalRoots){
+        auto entry=g.book->leases.find(id);
+        if(entry==g.book->leases.end())continue;
+        const auto& l=entry->second;
+        if(l.left(g.rentalClock) && validRentalRoot(machines,root,l.instance))
+            tag(root.address,l.model,rentalNumber(id),false);
+    }
+    for(const auto& [key,tool]:rt.rentalTools){
+        const auto& [id,part]=key;
+        auto entry=g.book->leases.find(id);
+        if(entry==g.book->leases.end())continue;
+        const auto& l=entry->second;
+        Ptr carrier=0;
+        auto t=l.tools.find(part);
+        if(t!=l.tools.end() && l.left(g.rentalClock) && validRentalRoot(machines,tool,t->second.instance) &&
+           currentCarrier(world,tool.address,carrier) && !carrier)
+            tag(tool.address,part,l.toolNumber(id,part),true);
+    }
+    ImGui::PopFont();
 }
 static bool holdRecovery(Ptr world,RecoveryCommand cmd){
     auto& g=rt.g;
@@ -1556,14 +2017,49 @@ static bool holdRecovery(Ptr world,RecoveryCommand cmd){
     eventLog("RECOVERY_PROMPT incident=%u vehicle=%s action=%s",it->second.serial,key.c_str(),g.recovery.verb());
     return true;
 }
+static void moveRental(uint32_t id,const Rental& lease,Kind kind){
+    auto& g=rt.g;
+    if(!rentalNative || !g.ready() || !g.accepting() || !rentalMove(kind) || g.sent)return;
+    if(kind==RentalRespawn && g.rescueActive())return;
+    if(!rentalVacant(lease)){g.tell("Wait for the driver to get out of this rental.");return;}
+    auto key=std::to_string(id)+"/"+lease.instance;
+    if(g.recovery.serial || !rt.waitingVehicle.empty())return;
+    if(!g.askRentalRecovery(key,kind))g.buy(key,0,kind);
+}
+// Both personal copies and site copies can be recalled. The first button
+// shares a call with fresh deliveries. Match its translated caption, never
+// the raw English UI or a fixed address. Keep both Despawn and Spawn intact.
+using StationButton=bool(*)(const char*,const char*,int,bool,Ptr,Ptr,bool,Ptr,int,uint16_t,Ptr);
+static StationButton oldStationButton[2]{};
+template<int N>static bool stationButton(const char* key,const char* label,int style,bool alt,
+                                         Ptr pos,Ptr size,bool disabled,Ptr hover,int detail,uint16_t flags,Ptr model){
+    if(running && rt.initialized && !normalShop() && rt.g.rescueActive()){
+        if constexpr(N==1)return false;
+        auto reset=translated("RESPAWN");
+        if(reset && label && (label==reset || !strcmp(label,reset)))return false;
+    }
+    return oldStationButton[N](key,label,style,alt,pos,size,disabled,hover,detail,flags,model);
+}
 static void orderVehicle(Ptr world,Ptr input){
     if(running && input)try{
         std::lock_guard lock(guard);
+        if(rt.site==world && rentalNative && !normalShop() && rt.g.armed() && !read<uint8_t>(world+layout.orderBusy)){
+            auto cmd=read<StationCommand>(input);
+            auto model=keyOf(input);
+            if(purchaseOnly(model) && (!permitted(world) || !rt.g.book->owns(rt.g.self,model))){
+                api->Toast("Use SHOP for personal vehicles or RENTAL for a hired machine.");return;
+            }
+            if(!rt.g.book->leases.empty() && leasedPiece(world,size_t(stationIndex(world,cmd)))){
+                api->Toast("Manage this copy on the rental company's page.");return;
+            }
+        }
         if(rt.site==world && rt.g.rescueActive() && !read<uint8_t>(world+layout.orderBusy)){
             auto cmd=read<StationCommand>(input);
             RecoveryCommand deferred;
             deferred.path=2;deferred.index=stationIndex(world,cmd);
             if(deferred.index>=0){
+                // A click can be queued before the rule changes.
+                if(cmd.flags[0])return;
                 deferred.model=keyOf(input);deferred.part=keyOf(input+sizeof(Str));
                 if(deferred.model.size()!=cmd.model.len || deferred.part.size()!=cmd.part.len){
                     api->Toast("Could not verify the selected vehicle.");return;
@@ -1579,6 +2075,7 @@ template<int N>static bool resetVehicle(Ptr world,Ptr index,int a,int b){
     if(running && index<=0x7fffffff)try{
         std::lock_guard lock(guard);
         if(rt.site==world && rt.g.rescueActive()){
+            if constexpr(N==1)return false; // Forward Station, never the in-cab reset
             RecoveryCommand cmd;cmd.path=N;cmd.index=int(index);cmd.a=a;cmd.b=b;
             if(holdRecovery(world,std::move(cmd)))return false;
         }
@@ -1646,6 +2143,13 @@ static void resumeRecovery(Ptr world){
     }
     if(!dialog.serial)return;
     auto tip=g.incident();
+    if(dialog.lease){
+        auto l=g.book->leases.find(dialog.lease);
+        if(!tip || tip->kind!=Overturn || g.failure || l==g.book->leases.end() ||
+           l->second.instance!=dialog.key || !rentalVacant(l->second) ||
+           g.pendingEvent(Recovered,tip->user,dialog.key))dialog={};
+        return;
+    }
     if(!tip || g.failure || (dialog.submitted && g.current-dialog.submitted>=8000) ||
        (tip->kind==Overturn && g.pendingEvent(Recovered,tip->user,dialog.key)) ||
        !sameTarget(world,rt.command,dialog.key)){
@@ -1660,7 +2164,7 @@ static void resumeRecovery(Ptr world){
         rt.cab.paid=dialog.serial;dialog={};return;
     }
     dialog={};
-    if(!resume){api->Toast("Rescue timer ended. The driver was charged once.");return;}
+    if(!resume){api->Toast(g.book->leaseFor(tip->key)?"Rescue timer ended. The rental pool was charged once.":"Rescue timer ended. The driver was charged once.");return;}
     auto c=std::move(rt.command);
     if(c.path==2){
         auto input=c.station();
@@ -1673,26 +2177,15 @@ static void process(Ptr world){
     if(!ensure(world))return;
     auto &g=rt.g;
     filterSiteEquipment(world);
+    rentalTick(world);
     monitorVehicles(world);
     if(!g.host){accountUpdates(world);return;}
-    // Two cumulative counters track the local share of job and material payments.
+    // Dirt Town records the full job value and the local material share separately.
     double jobs=0,sales=0;
     if(copy(&jobs,(const void*)(world+layout.jobIncome),sizeof jobs) &&
        copy(&sales,(const void*)(world+layout.salesIncome),sizeof sales) &&
        std::isfinite(jobs+sales) && jobs>=0 && sales>=0 && jobs+sales<1e11){
-        Cash total=llround((jobs+sales)*100);
-        if(g.accepting() && rt.nativeEarned>=0 && total>rt.nativeEarned && g.loaded && !g.failure){
-            // Only the host scales fresh native income. Journal entries
-            // are final cents, including for guest replay and reconnection.
-            const Cash tenths=(total-rt.nativeEarned)*g.book->fundingTenths+rt.earnRemainder;
-            rt.earnRemainder=int(tenths%10);
-            for(Id id:g.online)if(id && g.book->people.count(id)){
-                Record r;r.kind=Earn;r.user=id;r.money=tenths/10;
-                if(!g.enqueue(r)){g.fault();break;}
-            }
-        }
-        if(!g.accepting() || total<rt.nativeEarned)rt.earnRemainder=5;
-        rt.nativeEarned=g.accepting()?total:-1;
+        g.collectIncome(llround(jobs*100),llround(sales*100));
     }
     bool failed=g.failure;
     updateObjectives(world);
@@ -1762,6 +2255,20 @@ static bool bindUI(MLImGui& ctx){
     ImGui::SetCurrentContext((ImGuiContext*)ctx.context);
     return true;
 }
+using JobWindow=bool(*)(const char*,bool*,ImGuiWindowFlags);
+static JobWindow originalOverview=nullptr;
+static bool overviewSpacing=false;
+static bool jobOverview(const char* name,bool* open,ImGuiWindowFlags flags){
+    if(running && overviewSpacing && name && !strcmp(name,"mission")){
+        std::lock_guard lock(guard);
+        MLImGui ctx{};
+        if(rt.playing && rt.initialized && !normalShop() && rt.g.drivenLease && bindUI(ctx)){
+            auto context=static_cast<ImGuiContext*>(ctx.context);
+            rt.view.reserveTimer(rt.g,context->IO.DisplaySize,ctx.scale,context->NextWindowData);
+        }
+    }
+    return originalOverview(name,open,flags);
+}
 static void spawnerFrame(Session& g,bool ready,float scale){
     bool block=!ready || g.blockSpawner();
     if(block)blockSpawnerSheet(scale);
@@ -1780,10 +2287,10 @@ static void frame(Ptr world){
                 dismissVersion=false;
             }
         }
-        if(running && !rt.playing)return;
+        if(running && !rt.playing){tagView::history.enable(false);return;}
         bool pressed=api->KeyPressed(mod,menuKey)!=0;
         if(!running){
-            rt.view.rules=rt.view.admin=false;mouseForMenu(false);
+            rt.view.closeRental();rt.view.rules=rt.view.admin=false;mouseForMenu(false);
             if(pressed){
                 api->Log(mod,"Host menu requested while shop integration is unavailable.");
                 api->Toast("Money Matters could not start. Check Mods/modloader.log.");
@@ -1798,7 +2305,10 @@ static void frame(Ptr world){
             dismissWarning=!bindUI(ctx);
             if(!dismissWarning)rt.view.ruleSheet(rt.g,ImGui::GetIO().DisplaySize);
         }
+        if(!ready)tagView::history.enable(false);
         if(!ready && !(host && rt.waiting)){
+            // A transient roster rebuild may skip this draw. No modal is
+            // retained. On the next ready frame recheck station visibility.
             rt.view.rules=rt.view.admin=false;mouseForMenu(false);
             MLImGui ctx{};
             if(world && rt.site==world && !normalShop() && bindUI(ctx))blockSpawnerSheet(ctx.scale);
@@ -1814,6 +2324,7 @@ static void frame(Ptr world){
         ++rt.frameNumber;
         if(!rt.cab.key.empty() && rt.frameNumber-rt.cab.seen>2)abandonCab();
         if(pressed && !g.recovery.serial && !g.mismatch()){
+            rt.view.playerSettings=false;
             if(host){
                 rt.view.rules=false;rt.view.admin=!rt.view.admin;rt.view.focus.clear();
                 api->Log(mod,"Host menu %s.",rt.view.admin?(ready?"requested":"waiting for map data"):"closed");
@@ -1824,7 +2335,7 @@ static void frame(Ptr world){
             }
         }
         if(!host)rt.view.admin=false;
-        bool station=ready && g.armed() && rt.atBoard && g.current-rt.atBoard<130;
+        bool station=ready && g.armed() && rt.stationVisible();
         // A script or another plugin can register equipment after map start.
         // Keep the host current even if only a guest opens the trailer.
         if(ready && !station && g.current-rt.refreshed>=1500){
@@ -1840,7 +2351,14 @@ static void frame(Ptr world){
             resumeRecovery(world);
         }
         bool prompt=g.versionPrompt();
-        bool draw=prompt || g.recovery.serial || rt.view.recoveryPopup || rt.view.ruleWarning || rt.view.admin || rt.view.rules || station || (ready && (rt.view.history || !g.book->incidents.empty()));
+        bool tags=ready && localNumbers && !normalShop() && g.armed() && g.inContract() &&
+                  (!rt.rentalRoots.empty() || !rt.rentalTools.empty()) && !station && !rt.view.admin && !rt.view.rules &&
+                  !prompt && !g.recovery.serial && !g.mismatch();
+        // Keep a fresh view while the player closes a menu. The first
+        // visible frame should also have a valid pose.
+        tagView::history.enable(tagView::installed && ready && localNumbers && !normalShop() &&
+                                g.armed() && g.inContract() && !g.mismatch());
+        bool draw=tags || rt.view.rentalPage || g.drivenLease || prompt || g.recovery.serial || rt.view.recoveryPopup || rt.view.ruleWarning || rt.view.admin || rt.view.rules || station || (ready && (rt.view.history || !g.book->incidents.empty() || !rt.view.kickNotices.empty()));
         if(draw || !ready || g.blockSpawner()){
             MLImGui ctx{};
             if(!bindUI(ctx)){
@@ -1863,8 +2381,20 @@ static void frame(Ptr world){
             rt.view.black=(ImFont*)ctx.font_black;
             rt.view.mono=(ImFont*)ctx.font_mono_bold;
             if(!ready)rt.view.loading(rt.waiting,ctx.scale,(ImFont*)ctx.font_regular,(ImFont*)ctx.font_bold);
-            else rt.view.frame(g,station,ctx.scale,(ImFont*)ctx.font_regular,(ImFont*)ctx.font_bold,
-                shopPictures(rt.renderer));
+            else{
+                rt.view.inGame=true;rt.view.jobsSpacing=overviewSpacing;
+                rt.view.tagsAvailable=layout.project && layout.camera && api->PlayerPos && g.rentalSupported;
+                rt.view.vehicleNumbers=localNumbers;
+                if(tags && rt.view.tagsAvailable)drawRentalNumbers(world,ctx.scale,(ImFont*)ctx.font_bold);
+                rt.view.frame(g,station,ctx.scale,(ImFont*)ctx.font_regular,(ImFont*)ctx.font_bold,
+                    shopPictures(rt.renderer));
+                if(localNumbers!=rt.view.vehicleNumbers){
+                    localNumbers=rt.view.vehicleNumbers;
+                    eventLog("RENTAL_TAGS enabled=%d range_m=%.12g",int(localNumbers),rentalTagDistance);
+                    if(!api->SetSetting || !api->SetSetting(mod,"vehicle_numbers",localNumbers?"true":"false"))
+                        api->Toast("Vehicle numbers changed for this session. Could not save the setting.");
+                }
+            }
             spawnerFrame(g,ready,ctx.scale);
             if(rt.view.admin && !rt.mouse)api->Log(mod,"Showing %s.",ready?"host controls":"map loading panel");
         }else spawnerFrame(g,ready,1.f);
@@ -1872,23 +2402,51 @@ static void frame(Ptr world){
         if(prompt && g.versionAccepted)eventLog("VERSION_OK_CLICK slot=%d dialog=closed",g.local);
     }catch(...){
         bool wasOpen=rt.view.admin || rt.view.rules;
-        rt.view.rules=rt.view.admin=false;mouseForMenu(false);
+        rt.view.closeRental();rt.view.rules=rt.view.admin=false;mouseForMenu(false);
         if(wasOpen){
             api->Log(mod,"Exception while opening host controls.");
             api->Toast("Money Matters could not draw the host menu.");
         }
     }
 }
-template<class F>static bool install(Call q,F hook,F &previous){
-    return q.at && q.to && api->HookCall(mod,q.at,q.to,(void*)hook,(void**)&previous) && previous;
-}
-template<size_t... I>static bool installLookups(std::index_sequence<I...>){
+template<size_t... I>static bool installLookups(auto& install,std::index_sequence<I...>){
     return (install(layout.lookup[I],lookup<int(I)>,oldLookup[I]) && ...);
+}
+static void readSettings(){
+    localSettings={};
+    localFleet={};
+    localNumbers=false;
+    rentalTagDistance=defaultTagDistance;
+    if(!api->Setting)return;
+    for(size_t i=0;i<std::size(rentalCompanies);++i){
+        auto key=string(rentalCompanies[i].id)+"_color";
+        char text[128]{};
+        api->Setting(mod,key.c_str(),text,int(sizeof text));
+        if(text[0] && (text[sizeof text-2] || !localFleet.set(i,text)))
+            api->Log(mod,"Invalid %s in DirtTownMoneyMatters.ini. Using its default.",key.c_str());
+    }
+    char distance[96]{};
+    api->Setting(mod,"rental_tag_distance",distance,int(sizeof distance));
+    if(distance[0] && (distance[sizeof distance-2] || !setTagDistance(distance)))
+        api->Log(mod,"Invalid rental_tag_distance in DirtTownMoneyMatters.ini. Using %.12g m.",defaultTagDistance);
+    char numbers[32]{};
+    api->Setting(mod,"vehicle_numbers",numbers,int(sizeof numbers));
+    localNumbers=!numbers[sizeof numbers-1] && (!strcmp(numbers,"true") || !strcmp(numbers,"1"));
+    for(auto name:{"rental_period","starting_money_max","restriction_hours","max_allowed_pricing"}){
+        char text[96]{};
+        api->Setting(mod,name,text,int(sizeof text));
+        if(!text[0])continue;
+        if(text[sizeof(text)-1] || !localSettings.set(name,text))
+            api->Log(mod,"Invalid %s in DirtTownMoneyMatters.ini. Using its default.",name);
+    }
+    api->Log(mod,"Rental duration %u simulation seconds, opening limit $%lld, restriction %u real seconds, price limit $%lld.",
+             localSettings.rentalSeconds,(long long)(localSettings.startMax/100),localSettings.lockSeconds,(long long)(localSettings.priceMax/100));
 }
 static void bind(){
     api=MLBind();
     if(!api || api->version<5 || !api->Log)return;
-    running=false;walletReady=false;menu::enabled=false;menu::pathsReady=false;menu::ticketReady=false;recoveryActions=false;
+    tagView::history.enable(false);tagView::installed=false;overviewSpacing=false;
+    running=false;rentalNative=false;walletReady=false;menu::enabled=false;menu::pathsReady=false;menu::ticketReady=false;recoveryActions=false;attachmentActions=false;
     menu::footerReady=menu::visible=false;
     if(!versionOK(api->loader_version) || !api->game || !api->HookCall || !api->Session ||
        !api->Subscribe || !api->ImGui || !api->KeyPressed || !api->FreeMouse || !api->Toast){
@@ -1919,15 +2477,34 @@ static void bind(){
         api->Log(mod,"Game %s failed preflight: profile protection %d, live jobs %d. No integration installed.",
             api->game_id,int(layout.writeOwned!=0),int(layout.taskStates!=0));return;
     }
+    if(!layout.coreVerified(image)){
+        api->Log(mod,"Could not verify all core hook targets. Money Matters inactive.");return;
+    }
+    // Recheck each branch at the loader boundary, including optional
+    // menu, preview, attachment and rescue callbacks.
+    auto install=[&]<class F>(Call q,F hook,F& previous){
+        return q.verified(image) && api->HookCall(mod,q.at,q.to,(void*)hook,(void**)&previous) && previous;
+    };
+    readSettings();
     const bool haveMenu=menu::binding.resolvePages(image,layout);
     api->Log(mod,"Checked game %s: task rows %u/%u, payout fields +%X/+%X, roster %d, peer fields +%X/+%X.",
         api->game_id,layout.definitionStride,layout.stateStride,layout.jobIncome,layout.salesIncome,
         layout.playerSlots,layout.peerSlot,layout.peerClosed);
+    api->Log(mod,"Steam interfaces from game imports: user %u, friends %u.",layout.steamUserVersion,layout.steamFriendsVersion);
+    api->Log(mod,"Wheelspin detection = %s. Wheel contacts = %s.",(layout.treadSpeed && layout.wheelContacts)?"verified":"unavailable",layout.wheelContacts?"verified":"unavailable");
+    unsigned poses=0,positions=0;
+    for(size_t i=0;i<layout.baseCount;++i){
+        poses+=layout.bases[i].up!=0;positions+=layout.bases[i].position!=0;
+    }
+    api->Log(mod,"Rental tags: %u position readers, projection %d, carriers %d, tool return %d",
+        positions,int(layout.project && layout.camera && api->PlayerPos),int(layout.carrier!=0),int(layout.rental.detaches));
     api->Log(mod,"Rescue monitor: %u chassis layouts, seats %d, spawn records %d, engine %d, drive inputs %d",
-        unsigned(layout.baseCount),int(layout.occupied!=0),int(layout.spawnState!=0),int(layout.engine!=0),
+        poses,int(layout.occupied!=0),int(layout.spawnState!=0),int(layout.engine!=0),
         int(layout.drivingInputs && layout.parkReleased));
     api->Log(mod,"Site equipment filter = %s",layout.fleet?"native host send-back":"unavailable, equipment left in place");
     api->Log(mod,"Version mismatch removal = %s",layout.kickPlayer?"verified host kick":"manual host kick required");
+    api->Log(mod,"Missing mod removal = %s",layout.kickPlayer && layout.peerRecords && layout.playerFrames?
+             "after 10 m of native player movement, no loading timeout":"automatic removal unavailable");
     api->Log(mod,"Station button renderer = %s",layout.button?"native":"compatible outline");
     identifyStock(image);
     api->Log(mod,"Identified %u built-in station records, %u bytes per row.",unsigned(stock.size()),layout.registryStride);
@@ -1937,7 +2514,7 @@ static void bind(){
        install(layout.init,start,oldStart) && install(layout.board,board,oldBoard) &&
        install(layout.classify[0],classify<0>,oldClass[0]) && install(layout.classify[1],classify<1>,oldClass[1]) &&
        install(layout.offers,shopOffers,oldOffers) && install(layout.buy,buy,oldBuy) &&
-       install(layout.check,check,oldCheck) && installLookups(std::make_index_sequence<9>{}) &&
+       install(layout.check,check,oldCheck) && installLookups(install,std::make_index_sequence<9>{}) &&
        install(layout.list[0],listed<0>,oldList[0]) && install(layout.list[1],listed<1>,oldList[1]) &&
        install(layout.rx[0],rx<0>,oldRx[0]) && install(layout.rx[1],rx<1>,oldRx[1]) &&
        install(layout.pump[0],pump<0>,oldPump[0]) && install(layout.pump[1],pump<1>,oldPump[1]);
@@ -1948,6 +2525,41 @@ static void bind(){
         if(!walletReady){
             api->Log(mod,"Both native profile save callbacks are required. Money Matters inactive.");return;
         }
+        auto& rental=layout.rental;
+        rentalNative=rental && layout.button && layout.destroy && menu::binding.position && layout.measureButton && menu::binding.stringInit && rental.tab.to==menu::binding.rowHit &&
+            rental.grid.to==menu::binding.beginChild && install(rental.grid,stationGrid,oldRentalGrid) &&
+            install(rental.catalogRows[0],personalRow<0>,oldBoardRow[0]) &&
+            install(rental.catalogRows[1],personalRow<1>,oldBoardRow[1]) &&
+            install(rental.candidates[0],personalCandidate<0>,oldCandidate[0]) &&
+            install(rental.candidates[1],personalCandidate<1>,oldCandidate[1]) &&
+            install(rental.candidates[2],personalCandidate<2>,oldCandidate[2]) &&
+            install(rental.candidates[3],personalCandidate<3>,oldCandidate[3]) &&
+            install(rental.name,rentalInstance,oldInstance) &&
+            install(rental.duplicate,duplicateRental,oldDuplicate) &&
+            install(rental.paint,rentalPaint,oldPaint) &&
+            install(rental.ticket,ticketPaper,oldTicket) && install(rental.rail,stationRail,oldRail) &&
+            install(rental.footer,stationFooter,oldFooter) && install(rental.tab,stationShop,oldShopTab) &&
+            install(rental.fill,shopFill,oldShopFill) && install(rental.caption,shopLabel,oldShopLabel);
+        api->Log(mod,"Ironhorn rentals = %s",rentalNative?"verified":"disabled, missing native signatures");
+        if(rentalNative){
+            const bool named=install(rental.toolArea,fleetPaint::namedArea,fleetPaint::oldArea);
+            constexpr auto count=std::size(fleetPaint::oldSurface);
+            static_assert(count==std::size(Layout::RentalLayout{}.toolSurfaces));
+            const auto surfaces=fleetPaint::installSurfaces(install,std::make_index_sequence<count>{});
+            api->Log(mod,"Rental attachment paint = named %d, bucket passes %d/%d, model passes %d/%d",
+                     int(named),int(surfaces[0])+int(surfaces[1]),2,
+                     int(std::count(surfaces.begin()+2,surfaces.end(),true)),int(count-2));
+        }
+        api->Log(mod,"Rental Delivery Settings = %s",rental.deliverySettings.to?"verified":"unavailable");
+        api->Log(mod,"Rental tools = %s, tiltrotator = %s",rental.tools() && rental.detaches?"verified":"unavailable",rental.tilt() && rental.detaches?"verified":"unavailable");
+        api->Log(mod,"Hauler tailgate = %s",rental.gate()?"verified":"unavailable");
+        overviewSpacing=rentalNative && install(layout.jobOverview,jobOverview,originalOverview);
+        api->Log(mod,"Rental timer = %s",overviewSpacing?"above pinned Jobs":"top right, native spacing unchanged");
+        const bool amounts=menu::binding.stringInit && install(layout.jobAmount,jobAmount,originalJobAmount);
+        const bool hint=amounts && menu::binding.position && layout.jobHintHeight &&
+            install(layout.jobHint,jobHint,originalJobHint);
+        api->Log(mod,"Job payout labels = %s",amounts?"native task descriptions":"game default");
+        api->Log(mod,"Job payout hint = %s",hint?"under native Jobs hint":"game default");
         bool clipboard=haveMenu &&
             install(menu::binding.call,menu::registerPage,menu::original) &&
             install(menu::binding.savesCall,menu::savesPage,menu::originalSaves);
@@ -1986,13 +2598,31 @@ static void bind(){
             install(layout.orderAction,orderVehicle,oldOrder) &&
             install(layout.resetAction[0],resetVehicle<0>,oldReset[0]) &&
             install(layout.resetAction[1],resetVehicle<1>,oldReset[1]);
+        bool stationControls=recoveryActions && layout.stationButton[0].to && layout.stationButton[1].to &&
+            install(layout.stationButton[0],stationButton<0>,oldStationButton[0]) &&
+            install(layout.stationButton[1],stationButton<1>,oldStationButton[1]);
+        api->Log(mod,"Station respawn visibility = %s",stationControls?"ready":"unavailable");
         bool replaceDialog=recoveryActions && install(layout.respawnDialog,vehicleDialog,oldDialog);
+        const auto& wheel=layout.attachments;
+        attachmentActions=wheel &&
+            install(wheel.open[0],openAttachments<0>,oldAttachmentMenu[0]) &&
+            install(wheel.open[1],openAttachments<1>,oldAttachmentMenu[1]) &&
+            install(wheel.choose,chooseAttachment,oldAttachmentChoice) &&
+            install(wheel.request,requestAttachment,oldAttachmentRequest);
+        api->Log(mod,"I'm Attached = %s",attachmentActions?"wheel, selection and host request verified":"unavailable on this build");
         api->Log(mod,"Rescue confirmations: %s. In-cab dialog replacement: %s",
             recoveryActions?"station and manual respawn":"unsupported",replaceDialog?"enabled":"unavailable");
         bool grid=install(layout.previews[0],preview<0>,previousArt[0]);
         bool detail=install(layout.previews[1],preview<1>,previousArt[1]);
         api->Log(mod,"Extra shop pictures enabled on grid %d and detail %d. File lookup %d.",int(grid),int(detail),int(layout.texture!=0));
     }
+    // Register through Mod Loader so the Tobii route overlay can own the
+    // same call, in either load order. An unknown target is optional.
+    tagView::installed=ok && rentalNative && layout.finalView.at &&
+        install(layout.finalView,tagView::observe,tagView::previous);
+    api->Log(mod,"Rental tag camera = %s",tagView::installed?
+        (layout.finalView.shared?"final view (chained)":"final view"):
+        (layout.camera && layout.project?"native nameplate fallback":"unavailable"));
     running=ok;
     api->Log(mod,"%s / loader %s / game %s / %s",buildVersion.text().c_str(),api->loader_version,api->game_id,
         ok?"shop integration ready":"incomplete subscriptions or hooks, original shop unchanged");

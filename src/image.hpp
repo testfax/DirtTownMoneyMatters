@@ -177,29 +177,66 @@ struct Image {
         }
         return count;
     }
-    uint32_t target(uint32_t r) const {
-        if(!text.contains(r,5) || u8(r)!=0xe8)return 0;
+    // A direct call or tail jump must reach a complete, known function.
+    // Use signed displacements so a target before the image cannot wrap.
+    uint32_t branch(uint32_t r,uint8_t opcode) const {
+        if(!text.contains(r,5) || u8(r)!=opcode)return 0;
         int64_t t=int64_t(r)+5+read<int32_t>(r+1);
         if(t<=0 || t>=size || function(uint32_t(t)).begin!=t)return 0;
         return uint32_t(t);
+    }
+    uint32_t target(uint32_t r) const {return branch(r,0xe8);}
+    // Match RIP-relative LEAs regardless of which register holds the label.
+    // Match the complete string in immutable data, including the terminator.
+    uint32_t stringRef(Span f,const char* name)const{
+        if(!f || f.end>size || f.end-f.begin<7)return 0;
+        const auto stop=bytes+f.end-5;
+        for(auto p=bytes+f.begin+1;p<stop;++p){
+            p=static_cast<const uint8_t*>(memchr(p,0x8d,size_t(stop-p)));
+            if(!p)break;
+            if((p[-1]&0xfb)!=0x48 || (p[1]&0xc7)!=5)continue;
+            auto site=uint32_t(p-bytes)-1;
+            auto ref=int64_t(site)+7+read<int32_t>(site+3);
+            if(ref>0 && ref<size && stringAt(rodata,uint32_t(ref),name))return site;
+        }
+        return 0;
+    }
+    // Require a unique referencing function. Repeated uses inside it are OK.
+    Span referencing(const char* name)const{
+        Span found{},rest=text;
+        while(auto site=stringRef(rest,name)){
+            auto fn=function(site);
+            if(!fn.contains(site,7) || (found && found.begin!=fn.begin))return {};
+            found=fn;rest.begin=fn.end;
+        }
+        return found;
     }
     bool stringAt(Span s,uint32_t r,const char* name) const {
         uint32_t n=uint32_t(strlen(name)+1);
         return s.end<=size && s.contains(r,n) && !memcmp(bytes+r,name,n);
     }
-    // OriginalFirstThunk still contains the import names after Windows
-    // resolves the IAT. Use the game's own C runtime for game-owned buffers.
-    uint32_t heapImport(const char* name) const {
+    // Windows preserves the original import names after resolving the
+    // address table. Use only a unique, numbered Steam interface that the
+    // game itself imports. Never call a pointer from the name table.
+    uint32_t steamVersion(const char* prefix)const{
         if(!imports)return 0;
-        uint32_t dir=u32(u32(60)+144);
+        const auto n=uint32_t(strlen(prefix));
         Unique hits;
-        for(;imports.contains(dir,20) && u32(dir+12);dir+=20){
-            if(!stringAt(imports,u32(dir+12),"api-ms-win-crt-heap-l1-1-0.dll"))continue;
-            uint32_t orig=u32(dir),slot=u32(dir+16);
-            for(;imports.contains(orig,8) && imports.contains(slot,8);orig+=8,slot+=8){
-                uint64_t symbol=read<uint64_t>(orig);
+        for(auto dir=u32(u32(60)+144);imports.contains(dir,20) && u32(dir+12);dir+=20){
+            if(!stringAt(imports,u32(dir+12),"steam_api64.dll"))continue;
+            for(auto r=u32(dir);imports.contains(r,8);r+=8){
+                auto symbol=read<uint64_t>(r);
                 if(!symbol)break;
-                if(symbol<size && stringAt(imports,uint32_t(symbol)+2,name))hits.add(slot);
+                if(symbol>=size || !imports.contains(uint32_t(symbol)+2,n+4))continue;
+                const auto* name=bytes+symbol+2;
+                if(memcmp(name,prefix,n) || name[n+3])continue;
+                unsigned v=0;
+                for(unsigned j=0;j<3;++j){
+                    auto c=name[n+j];if(c<'0' || c>'9')return 0;
+                    v=v*10+(c-'0');
+                }
+                if(!v)return 0;
+                hits.add(v);
             }
         }
         return hits.get();
