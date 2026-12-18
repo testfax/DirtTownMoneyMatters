@@ -1,12 +1,251 @@
-# DirtTownMoneyMatters 0.2.27
+# DirtTownMoneyMatters 0.2.56
 
 Windows x64 test build for Dirt Town. Install Mod Loader 4.0.1 or later and extract the runtime ZIP into the game's Mods directory. Replace both files in the existing DirtTownMoneyMatters folder on each PC running the mod. A vanilla host needs no installation. The game executable and version.dll are unchanged.
+
+## Changes in 0.2.56
+
+Rented buckets now take their color from the company that issued the tool when Dirt Town draws them, including after **Despawn → Spawn**. This covers the bucket supplied with a machine, rented upgrades and loose hires from **Near Forward Station**. A tool can use the company color even when it has no paint page. The change leaves the carrier and personal paint settings alone.
+
+Install 0.2.56 on the host and all guests. Keep your existing contract and rentals. No new hire is required.
+
+## Changes in 0.2.55
+
+**Pool Contributors** shows one row per player for the whole contract. **Losses** accumulates only rental rescue fees and displays them in red with a minus sign. **Gains** accumulates every deposit the player makes. The two amounts stay separate. For example, a player who contributes $9,600 and $5,000 and incurs a $10,000 rescue has **−$10,000** in Losses and **$14,600** in Gains.
+
+The rescue appears on the original driver's row, even if a teammate confirms it. The pool pays the fee. Equipment hires only reduce the available pool balance. The fifth player adds a scrollbar. Earlier contracts rebuild these amounts from their existing records.
+
+## Changes in 0.2.54
+
+Each fleet uses the same color for its swatch, vehicles and rented attachments. A tool keeps its issuing company’s paint when dropped, picked up or mounted on another machine. The carrier keeps its own paint.
+
+| Company | Color | RGB |
+| --- | --- | --- |
+| Ironhorn | Teal | [0.170, 0.650, 0.630] |
+| Blackridge | Yellow | [0.950, 0.900, 0.180] |
+| Redstone | Red | [0.910, 0.000, 0.000] |
+| Gravel Creek | Gray | [0.790, 0.790, 0.770] |
+| Hired Gun (reserved) | Teal | [0.170, 0.650, 0.630] |
+
+## Changes in 0.2.53
+
+Saved rentals use the company that issued the lease, even if the same model later moves to another fleet. Personal paint settings are unchanged.
+
+The driver’s timer shows the number from Rented Items between the company and the countdown, for example **IRONHORN  /  #42  2:34:16**. This number remains visible with overhead tags switched off.
+
+## Changes in 0.2.52
+
+Install 0.2.52 on the host and all guests. The rental timer now sits in the top right above pinned Jobs. When you get out, the Jobs overview returns to its normal position. With no jobs pinned, the timer stays in the top right. The last five minutes still appear in orange.
+
+## Changes in 0.2.51
+
+Install 0.2.51 on the host and all guests. Under **F2 → Player Settings**, turn on **Display vehicle number above vehicle**. Rental numbers for machines and loose tools follow the rendered camera, including head translation, yaw, pitch, roll and zoom. Your distance setting still measures from the player. The camera stays local to each PC.
+
+No changes to AutoDump, DirtTownTobii, the mod loader or the INI are needed. The startup message **Rental tag camera = final view** indicates that Money Matters registered its camera callback. **final view (chained)** means another mod had registered first. If the renderer changes, the mod can fall back to the native nameplate projection.
+
+To check in game, park next to a rental with a detached tool, turn and lean in the cab, tilt your head and recenter. Both numbers should follow their own equipment. Facing away should hide them. Reattaching the tool should leave only the machine number.
+
+## Changes in 0.2.50
+
+Install 0.2.50 on the host and all guests. Back up the contract before testing. Earlier versions cannot replay the new rental records.
+
+- The pool list scrolls after four players. Scroll over the names to see more without moving the vehicle pictures or pool controls.
+- **Near Forward Station** is the first and default destination under **Attachments**. Press **Rent Attachment** to have the host deliver the tool loose with its own number and full term. The clock starts on delivery. To share a machine’s remaining time, choose a compatible ready rental by number instead. Ironhorn’s two included buckets still come with their machines. The integrated tiltrotator requires a ready excavator.
+- **Ironhorn** keeps its five machines. The three new fleets offer automatically priced mod vehicles and compatible tools. Manually priced vehicles are excluded. The host assigns a fleet using the adaptive SHOP price before player count or duplicate discounts. Existing rentals stay with their original company when the limit changes.
+
+| Company | Slogan | Share of max_allowed_pricing | At the default limit |
+| --- | --- | --- | --- |
+| Blackridge Construction | Built on Solid Ground. | Below 35% | Below $420,000 |
+| Redstone Heavy Industries | Heavy Iron. Hard Work. | 35% to below 66% | $420,000 to below $792,000 |
+| Gravel Creek Excavating | We Dig What Others Won’t. | 66% through 100% | $792,000 through $1,200,000 |
+| Hired Gun Earthworks | We Finish What Others Start. | Reserved for AI workers | Selectable, empty |
+
+## Changes in 0.2.49
+
+Install 0.2.49 on the host and every guest.
+
+- **Add to Pool** accepts any positive amount up to your current contract balance. The host checks your balance again before processing the donation. This does not change earlier transactions or rescue fees.
+- **Rent** shows **Still needed** and the amount inside the disabled button when the pool is short. The ticket reserves a row for **Spawn**. Ironhorn’s color appears beside its name. For multiple ready copies, choose the rental number on the attachment’s **Fits** line.
+- A rental loader or excavator on site with an empty mount shows **No Attachment Fitted** on the same indented line used for fitted tools. Loose tools keep their own entries and timers.
+
+## Changes in 0.2.48
+
+Install 0.2.48 on the host and every guest. Back up the contract before testing. Earlier versions cannot replay a hauler order that includes a tailgate choice.
+
+- **Rental Money Pool** and **Pool Contributors** sit side by side under the rental pictures. The list shows four players at a time. Scroll the names to see more. The equipment grid and Rented Items scroll independently.
+- **On the Ground** shows the original hire number, remaining time and **On site** with the tool number and name indented below. A stored tool keeps the same countdown. Detaching a bucket does not restart its rental.
+- **Articulated hauler** now has **Tailgate** and **No tailgate** in the game's Delivery Settings. Tailgate starts selected for a new hire. Each rental remembers its own choice for pickup and respawn. The host verifies the fit before marking the hauler ready. The purchased hauler already has this choice in its own delivery settings.
+
+## Changes in 0.2.47
+
+Install 0.2.47 on the host and every guest.
+
+- In **Rental → Rented Items**, mounted attachments appear as indented rows under the machine carrying them. Each tool keeps its original rental number and clock. Only the machine has buttons. For purchased equipment the heading shows the machine and its verified owner.
+- Detach a tool to manage it separately. **On the Ground** offers **Despawn** to store the tool and **Spawn** to move it to the Forward Station. The rescue rule blocks moving a tool directly while it is in the world. **At the Station** offers only **Spawn**, which delivers the stored tool loose.
+- When a player picks up a tool during another player's request, the host cancels that move. Tools whose location cannot be verified have no controls. Rental expiry still reclaims the hired tool from a purchased machine without removing the machine or its driver.
+
+## Changes in 0.2.46
+
+Install this version on the host and every guest. Back up the contract before testing. Earlier versions cannot read the new attachment movement records.
+
+- Guest F2 shows the host’s three rule checkboxes, each with its remaining lock time while locked. **Forward funds** appears under **Next Job**. All four stay read-only for guests even after a timer expires. Guests can still change their own **Player Settings**.
+- Rental tags now handle the excavator’s rotating body. Enable **Display vehicle number above vehicle** to show the number over rental machines and loose attachments. A mounted attachment hides its own tag.
+- **Rental → Rented Items** lists each tool under its original hire. A separately rented tool has its own number. An included bucket uses the machine number with an A suffix, such as **#106-A**. The row shows **Loose**, the rental machine and its number, or the purchased machine and its owner. If ownership cannot be confirmed, only the machine name appears.
+- With the rental on site, use the buttons directly beneath a tool to move that tool alone. **Despawn** returns it to the yard. **Respawn** delivers it loose at the Forward Station. Both actions work while mounted. The existing **No Rescue get expensive** rule hides and blocks **Respawn** while enabled. The tiltrotator is integrated into the excavator and has no loose item.
+- All tools share their original machine’s clock. Moving a tool keeps its number, costs nothing and leaves the clock running. At expiry the host returns the hired equipment, including tools moved onto other machines. The purchased carrier and its driver stay on site.
+
+## Changes in 0.2.45
+
+Set the rental number range on your PC in `Dirt Town\mod_configs\DirtTownMoneyMatters.ini`. The default is 25 metres.
+
+```ini
+rental_tag_distance = 25
+```
+
+Enter a positive distance in metres, such as `40` or `12.5`. Missing or invalid values use 25 metres. Restart Dirt Town after editing the file. Open **F2 → Player Settings** and check **Display vehicle number above vehicle**. The description shows the current range. This preference is local to each player.
+
+Every rental in a contract has a distinct number, including multiple copies of the same model. The tag matches **Rented Items** for all players. It stays with that rental through pickups, reloads and map changes. A new hire gets a new number even if an earlier copy has expired.
+
+## Changes in 0.2.44
+
+- Open **F2 → Player Settings** as a host or guest. Check **Display vehicle number above vehicle** to see the Rented Items number over rentals within the configured distance of your character or current machine. The setting starts off and saves locally as `vehicle_numbers`. Other players choose independently.
+- A normal **Despawn** keeps using rental time. The ready row shows the remaining time and can expire without another pickup. An unused rental waits for its first delivery. A paid rescue Despawn and a move to the next map pause the clock until delivery.
+- **No Rescue get expensive** hides and blocks **Respawn** in both the standard Forward Station and Rental. Disable the rule to restore it. First deliveries and Despawn remain available.
+- The pool panel shows the shared amount and contributions. A rental needing rescue displays a confirmation before early removal. The $10,000 fee comes out of the rental pool, which can go below zero. The host checks the exact rental and incident again before saving the charge.
+
+## Changes in 0.2.43
+
+The Forward Station vehicle list follows your SHOP purchases, including purchases carried forward by the contract. A rented machine never grants a personal unlock. If you own and rent the same model, the normal board manages your personal copy. Look under **Rental → Ironhorn → Rented Items** for each hired copy and its controls.
+
+The same wheelspin rule applies to every driven machine with valid tread speed and contact readings. Wheelspin can start a warning only while at least one wheel is off the ground for the full three seconds. Pushing into a pile with all wheels down and working a stationary bucket with full support are safe. A brief lift followed by full contact resets the check. Older pending wheelspin warnings clear after two fully grounded readings if the machine is upright and dry. Existing fees are unchanged.
+
+## Changes in 0.2.42
+
+At the Forward Station, select a ready rental and press **Spawn**. Dirt Town opens its normal **Delivery Settings** popup. Select a tool there and press **Spawn** in the popup to confirm. Use the X to cancel. Escape also cancels when keyboard navigation is enabled. Closing the station or losing the ready copy also cancels the selection.
+
+The excavator includes its digging bucket and the large wheel loader includes its large bucket. The popup lists the included tool and compatible extras rented for that specific copy. Renting a tiltrotator adds **Coupler** and **Tiltrotator** under **Dipper arm**. Paint stays locked to Ironhorn’s color. Your personal delivery choices are separate.
+
+Use **Rental → Ironhorn → Attachments** to rent extras before spawning. Each extra shows which machine it fits. If more than one is ready, select the rental number before pressing **Rent Attachment**. Extras with no game price or contract price show **No charge** and still require rental. Setting a contract price of $0 hides a separate extra. Standard buckets remain part of the machine.
+
+The host fits the selected tool before the rental clock starts. If delivery or fitting fails, the rental returns to Ready with its time preserved. The new setup applies to future spawns. Existing equipment already on the map stays as it was.
+
+## Changes in 0.2.40
+
+Open **Forward Station → RENTAL → IRONHORN**. The company row stays above the scrolling catalog. The active company is orange. The row adds paging arrows when the company names need more space.
+
+Ironhorn Earthmoving & Civil, LLC is the first available company. Each company has its own equipment, compatible extras, order ticket and **Rented Items** list. Switching companies clears the pending selection. The pool and contributions belong to the contract. Each operator can browse independently.
+
+## Changes in 0.2.39
+
+Choose **RENTAL** from the main Forward Station board or from inside SHOP. The selected tab turns orange. Dirt Town displays the rental catalog in its existing **MACHINES** and **ATTACHMENTS** grid. The order ticket contains the selected item, the **RENTED ITEMS** list with its own divider, and the shared pool. Scroll the ticket for additional controls. Select **SHOP** or any main board category to leave Rental. The normal station close control still works.
+
+New rental deliveries use a single numeric suffix so Dirt Town and DirtTownGauges can identify the original equipment class. The dispatch number still identifies the exact rental independently of a personal vehicle of the same type. Older rentals retain their persistent identifiers and may lack gauges until the next dispatch. The rescue monitor can recognize their saved model.
+
+With **No Rescue get expensive** enabled, three seconds of wheelspin without progress and with at least one wheel off the ground starts a 15-second warning. Regaining ground contact or moving three metres clears a stuck condition. The usual recovery period follows if the vehicle remains stuck. See the rescue rules below for details.
+
+### Host settings
+
+The mod loader reads these entries from `Dirt Town\mod_configs\DirtTownMoneyMatters.ini` at startup. Replace both the manifest and DLL when updating. Restart Dirt Town after editing the INI. In multiplayer the host supplies the values to guests.
+
+```ini
+rental_period = 3
+starting_money_max = 20400
+restriction_hours = 24
+max_allowed_pricing = 1200000
+ironhorn_color = [0.170, 0.650, 0.630]
+blackridge_color = [0.950, 0.900, 0.180]
+redstone_color = [0.910, 0.000, 0.000]
+gravel_creek_color = [0.790, 0.790, 0.770]
+hired_gun_color = [0.170, 0.650, 0.630]
+```
+
+- **rental_period** sets the number of simulation hours for a new rental. Its countdown starts at delivery. Enter a positive number, such as `0.5` for 30 minutes.
+- **starting_money_max** sets the opening amount and manual starting funds limit in whole dollars. Existing balances, earnings and forwarded funds are preserved. A player's first purchase still locks host edits for that player on that map.
+- **max_allowed_pricing** sets the adaptive and SHOP price ceiling in whole dollars from 1 to 10000000. The default is 1200000. The host shares the limit with guests.
+- **restriction_hours** sets the real-world lock for Disable F10 spawning, No Rescue get expensive and I'm Attached. Each starts separately at confirmation. Zero allows immediate changes. Vehicle recovery countdowns keep their own durations.
+
+Enter each company color as `[red, green, blue]` with three values from 0 to 1. The mod uses up to five decimal places. The host's colors apply to all new and existing rental vehicles, rented attachments and company swatches. Guests keep their own INI files. Hired Gun remains empty. An invalid color falls back to that company's default.
+
+Each rental and rule keeps the term saved when it was agreed. Editing the INI only changes future terms. Invalid entries fall back individually to the defaults above.
+
+## Vehicle Rental Contracts
+
+Install **0.2.56 on the host and all guests**. Back up the contract before testing. Older builds cannot read a contract once it contains rental records.
+
+**Ironhorn Earthmoving & Civil, LLC**  
+*Moving mountains on schedule.*
+
+1. In a numbered Money Matters contract, use **Rental** beside **Shop** at the Forward Station. Select **IRONHORN** and choose an articulated hauler, large wheel loader, single drum roller (compactor), excavator or crawler dozer.
+2. Type a positive amount under **Rental Money Pool** and press **Add to Pool**. You can donate up to your current contract balance. Rescue fees can still leave a player or the pool in debt. **Pool Contributors** shows each player’s cumulative deposits and rental rescue fees in separate columns. Scroll over the four rows to see more players. Contributions do not grant ownership.
+3. Anyone can select a picture and press **Rent** when the shared pool covers the current price. With one player the rate is 50% of the contract purchase price. Each additional player adds five percentage points. An additional copy costs 25% less while another lease for that model exists, including a copy waiting for pickup. For example, two players pay $5,500 to rent a $10,000 hauler, then $4,125 for the second hauler. A changed price requires a fresh click.
+4. Under **Attachments**, leave **Near Forward Station** selected for a separate rental, or choose a ready machine by rental number to use its remaining time. For machine delivery, select the copy under **Rented Items**. Rental paint is fixed.
+5. Press **Spawn**, select the attachment in **Delivery Settings** and press **Spawn** there. Time starts with successful delivery. An unsuccessful delivery leaves the rental ready to try again. Any player can drive. The countdown appears above the Jobs overview in the top right while driving. At zero the host puts the driver on foot and returns the equipment. Keep clear of dangerous terrain near expiry.
+6. Have the driver get out before returning a rental. With the rescue rule off, **Respawn** brings it back with the fitted setup. **Despawn** stores a healthy machine while its rental clock runs. Select the ready copy and use **Spawn** to choose its setup again. Returning a rental with an active rescue requires confirmation and charges the pool once. A paid rescue Despawn pauses the remaining time until delivery.
+
+The pool, contribution history, fleet and remaining time stay with the contract independently of Forward Funds. An active rental moves to the next map as a ready pickup. Its time resumes at delivery. The clock uses simulation time and stops while the host is offline. The host checkpoints once per simulation minute and on normal save and exit. After an abrupt stop, the map and contract may reflect different snapshots. A missing machine becomes available again from the rental list.
+
+### Testing scope
+
+The offline tests cover personal and hired copies of one model, company-specific buttons, duplicate guest requests, a host restart during respawn, supported and stranded wheelspin with all five Ironhorn model IDs, popup selections, cancellation, a concurrent dispatch, default tools, a rented breaker with tiltrotator, simulated fitting failure, company switching, overflow arrows, catalog bounds, the native station tabs and order ticket, price isolation, numeric rental names, measured wheelspin, partial wheel contact, a 3 m recovery boundary, the INI callback, a simulated roster change with an open rental window, a slow frame, a skipped render, mouse input on a replacement screen, message retries, account debt, price changes, the rental page, journal replay and a simulated occupied return. Two supplied executables were used as data for signature checks. The test harness simulates the native calls. Live Windows multiplayer, menu appearance, placement, driver behavior and in-cab gauge drawing still need an in-game check.
+
+## Changes in 0.2.36
+
+**No Rescue get expensive** now monitors the engine separately from the chassis. A vehicle can flood while upright or while the game has no usable chassis angle. The countdown shows **FLOODED** and the respawn and despawn prompts identify a flooded vehicle. A stopped engine alone does not count.
+
+Flooding and tipping the same vehicle share one deadline and at most one $10,000 fee. Clear both conditions before the deadline to avoid the fee. The original driver remains responsible after leaving the seat. Entering an already flooded vehicle to help does not start a new timer.
+
+## Changes in 0.2.35
+
+The Escape menu shows the calculation once, under “tick a job to keep it on screen”. This line uses the same style as the original hint and shows the current player count and any funding multiplier. For example, four players with 1.00x funding see
+
+    Payout per player = (job reward / 4 players) + 10%
+
+Job descriptions and pinned jobs show only the estimated dollar amount beside the task. A $250,000 reward in this example displays as **$68,750**. The payout rules are unchanged.
+
+## Changes in 0.2.34
+
+The host counts each connected Money Matters player once, including the host. Offline operators and guests who have yet to join the contract do not count. Opening the job list requests the current count. The host sends updates as the crew changes, even while the list stays open.
+
+At completion the host divides the funded job reward by the current player count and adds 10% to each share. Rounding happens once, to the nearest cent. The 10% also applies in solo play. A later join or departure cannot change an earned share. Material sales keep the game's original split and the contract funding multiplier without the job bonus.
+
+## Changes in 0.2.33
+
+Guests can spend as long as they need loading terrain or standing still. The host waits until Dirt Town reports a guest at least 10 meters horizontally from their starting position before removing them for a missing mod. Turning, falling and walking back and forth within that radius do not count. Driving counts from the position where the guest takes the seat. Entering or leaving a vehicle starts a fresh measurement.
+
+A matching version report clears the check immediately. Guests with a different version still get the version warning and press **OK** before removal. Normal games are unaffected.
+
+## Changes in 0.2.32
+
+With **Forward Funds to Next Job** off, the first successful entry into a new unfinished map restores each operator's starting funds and clears their equipment unlocks. This applies to the host and all guests, including offline operators. Buy vehicles, trailers and attachments again to unlock them. Past purchases, money spent and money earned remain in the contract history.
+
+Switching forwarding off during a job leaves current purchases and balances alone. Rejoining, reloading and replaying a completed map do not trigger a reset. Turning forwarding back on carries current funds and unlocks into later jobs. Earlier cleared items remain locked until repurchased.
+
+Existing contracts retain purchases from earlier transitions. After a new equipment reset, use 0.2.32 or later to read that contract.
+
+## Changes in 0.2.31
+
+In Shop Rules, **Next Job** now groups **Forward funds** and **Objectives** above the carryover explanation. The main menu, host F2 and guest F2 use the same order.
+
+## Changes in 0.2.30
+
+**I'm Attached** is a new host option in **Configure → Shop Rules** and **F2 → Shop Rules**. It appears directly below **No Rescue get expensive**. It starts off. Enabling it disables the quick attachment wheel for everyone on the contract. Bring the attachments you need and use the machine’s attachment lock to pick them up and release them.
+
+All hook sites and destinations are verified against the running game. The mod reads Steam interface versions from the game's imports and checks job data, vehicle telemetry and the attachment controls against multiple game routines. See [build compatibility](COMPATIBILITY.md) for test coverage and limits.
+
+## Changes in 0.2.29
+
+Active multiplayer contracts now require Money Matters. As of 0.2.33, a guest with no valid version report is kicked without a ban after moving 10 meters. A guest who reports a different version still sees the version warning and must press **OK**.
+
+The host sees a five-second notice at the top of the screen in white text on black. Guests kicked together appear by name in one notice. If Steam has no display name, the notice identifies the guest by slot. The notice disappears automatically and leaves the mouse free.
+
+## Changes in 0.2.28
+
+The Shop Rules checkbox, confirmation dialog and guest guide now use **No Rescue get expensive**. The fees, timers and contract lock are unchanged.
 
 ## Changes in 0.2.27
 
 On the guest PC, pressing **OK** immediately closes the version warning and releases the mouse. Money Matters sends the acknowledgment in the background. After the host removes the guest, Dirt Town handles its own **Removed from the game** screen and **Back to menu** button.
 
-To test with two PCs, leave 0.2.26 on the host and install 0.2.27 on the guest. Join an active contract and press **OK** on the guest. The warning should close with that click. Once Dirt Town shows its removal screen, choose **Back to menu**. For normal play, use 0.2.27 on both PCs.
+To test with two PCs, leave 0.2.26 on the host and install 0.2.27 on the guest. Join an active contract and press **OK** on the guest. The warning should close with that click. Once Dirt Town shows its removal screen, choose **Back to menu**. For normal play, use 0.2.56 on both PCs.
 
 ## Changes in 0.2.26
 
@@ -47,7 +286,7 @@ This version-only build enabled testing the mismatch prompt against 0.2.25.
 
 - Map equipment removal applies only in multiplayer. Solo play leaves all equipment in the loaded save alone. Switching to solo does not recreate equipment previously removed and saved in multiplayer.
 - After an operator's first successful purchase of any item, the host can no longer edit that operator's **Starting Funds** on this map. Vehicles, attachments, trailers and delivered materials all count. Operators can keep shopping. Spawning equipment, forwarded unlocks, failed orders, refunded deliveries and rescue fees leave the setting alone. Prior receipts and starting amounts are preserved on upgrade.
-- **Disable F10 spawning** now requires host confirmation. Enabling it starts a 24-hour real-time lock on this contract. Its timer runs independently of **Rescues are expensive**. Both countdowns continue while the game is closed. An existing F10 setting keeps its previous state without a retroactive lock.
+- **Disable F10 spawning** now requires host confirmation. Enabling it starts a 24-hour real-time lock on this contract. Its timer runs independently of **No Rescue get expensive**. Both countdowns continue while the game is closed. An existing F10 setting keeps its previous state without a retroactive lock.
 - **Operators** shows each player's unlocked vehicle count. Hover over the count to see the names in alphabetical order. Scroll the mouse wheel over the count for a longer list. Older unknown item IDs are listed separately from the vehicle count.
 - Update the host and guests together. Versions through 0.2.19 cannot read a new F10 confirmation record.
 
@@ -68,7 +307,7 @@ This version-only build enabled testing the mismatch prompt against 0.2.25.
 
 - Hosts and solo players can switch between **Shop Prices**, **Funding** and **Shop Rules** in the same Configure or F2 window. The contract number and close button stay in place. Guests keep their read-only F2 window and can see the forwarding setting.
 - **Funding → Forward Funds to Next Job** is checked by default for both new and existing contracts. The host can change it before launch or during play, including while task counts are loading. Each contract saves its own setting.
-- With forwarding off, the first visit to the next unfinished map starts each operator at their configured starting funds. Changing the setting leaves the current balance alone. Rejoining, reopening a save and replaying completed maps preserve balances. Unlocks, spending and earnings history stay with the contract in both modes.
+- With forwarding off, the first visit to the next unfinished map starts each operator at their configured starting funds. Changing the setting leaves the current balance alone. Rejoining, reopening a save and replaying completed maps preserve balances. In 0.2.17, unlocks carried over in both modes. Starting with 0.2.32, switching off forwarding resets unlocks on the next new job.
 - **Operators** lists the owner by name without a separate HOST label. The owner retains all permissions.
 - Versions before 0.2.17 cannot read a contract after its forwarding setting has been changed.
 
@@ -98,7 +337,7 @@ See [Build compatibility](COMPATIBILITY.md) for test coverage, the read-only bui
 - Maps present at creation are locked. On contracts created before 0.2.14, all maps already on the list count as original. Once a site is in a saved contract, its save selector is locked.
 - Use **−** in either list to remove an unplayed addition. Hover over a disabled **−** to see why the map is locked.
 - Removing a map updates the job numbers, total task percentage and launch selection. Other maps keep their own files and progress. The removed map’s private save stays on disk. Adding that site again uses the newly selected save or a new world. The contract keeps its settings, balances, vehicle unlocks and operator history.
-- Install 0.2.27 on the host and each guest. 0.2.14 reads extended contracts but allows played maps to be removed. Versions before 0.2.14 cannot read an extended map list.
+- Install 0.2.56 on the host and each guest. 0.2.14 reads extended contracts but allows played maps to be removed. Versions before 0.2.14 cannot read an extended map list.
 
 ## Changes in 0.2.13
 
@@ -112,7 +351,7 @@ See [Build compatibility](COMPATIBILITY.md) for test coverage, the read-only bui
 - The clipboard reads new sites from their mission definitions and editor rows. For existing saves it uses the game's saved task ledger. After a map has been played its verified objective count comes from the contract journal, including when another map becomes active. A map without tasks shows **N/A** and adds zero to both counts. **--** means a count is unavailable or still loading. The total waits for all counts. Launch eligibility uses the actual task counts before rounding.
 - The inactive form is gray. The selector displays the map name or **New map**. The open list still shows unique filenames.
 - **Enable Money Matters** is on the clipboard only. **Configure** and the host's **F2** editor identify the selected contract. The shop hint is in the lower left. Opening a world outside a contract does not give edit access.
-- **Funding → Funding Multiplier** starts at **1.00x**. Drag to **5.00x** in **0.10** steps. Releasing the slider saves the value for this contract. New job rewards and material sales are multiplied on the host before being credited to each connected player. Starting balances, transfers, refunds, costs and penalties do not change. The ledger records final cents so replaying a save never multiplies a payout again.
+- **Funding → Funding Multiplier** starts at **1.00x**. Drag to **5.00x** in **0.10** steps. Releasing the slider saves the value for this contract. The host applies the multiplier to the job reward before splitting it and adding 10% to each share. For material sales, the host multiplies the share already calculated by Dirt Town. Starting balances, transfers, refunds, costs and penalties do not change. The ledger records final cents so replaying a save never multiplies a payout again.
 - When Money Matters is off, **Continue**, **Load** and **Host** block saves belonging to a contract. The notice identifies the contract to reopen. The original save is available through the regular menu once the contract has its private copy. Keep the mod loaded for this protection.
 
 ### Clipboard controls
@@ -149,7 +388,7 @@ The host stores contracts under `DirtTownMoneyMatters/Contracts` in the Dirt Tow
 
 Older contracts retain their journals. The first time you launch each old map, the mod copies its linked save into the contract folder. Keep the source available until then. The mod never intentionally launches an original save for contract play. If the game functions for private paths cannot be verified, the clipboard refuses to launch.
 
-By default, balances, unlocks and shop settings follow the crew across a contract. Revisiting a completed map preserves the other maps’ progress and restores that map’s starting funds restrictions. The same ledger applies to every map in the contract. No separate transfer is required. Numbered contracts keep their funds and unlocks separate from legacy standalone maps. Use 0.2.27 on the host and all guests.
+By default, balances, unlocks and shop settings follow the crew across a contract. Revisiting a completed map preserves the other maps’ progress and restores that map’s starting funds restrictions. The same ledger applies to every map in the contract. No separate transfer is required. Numbered contracts keep their funds and unlocks separate from legacy standalone maps. Use 0.2.56 on the host and all guests.
 
 ### Verification
 
@@ -181,26 +420,34 @@ The host’s **F2 → Funding** tab replaces **Starting Funds**. Forwarding star
 
 ## Contract settings
 
-The host and guests should all use 0.2.27. Older versions cannot read a new multiplier record. Previous contracts default to 1.00x until the host changes the value. The contract number in the header identifies the settings being edited. Configure opens only for a saved contract and writes changes directly to its own journal. The game validates the filename and number inside the file before writing.
+The host and guests should all use 0.2.56. Older versions cannot read a new multiplier record. Previous contracts default to 1.00x until the host changes the value. The contract number in the header identifies the settings being edited. Configure opens only for a saved contract and writes changes directly to its own journal. The game validates the filename and number inside the file before writing.
 
-Use **Enable Money Matters** on the clipboard to leave or resume Money Matters. Leaving during either 24-hour rule lock keeps the selected contract's rules active when it is resumed. You can use another contract or launch an unrelated map in the meantime.
+Use **Enable Money Matters** on the clipboard to leave or resume Money Matters. Leaving during any active rule lock keeps the selected contract's rules active when it is resumed. You can use another contract or launch an unrelated map in the meantime.
 
 ## Host controls
 
-- Open **F2 → Shop Rules** as the host to set **Disable F10 spawning** and **Rescues are expensive**. Guests see the saved rules when they press F2.
+- Open **F2 → Shop Rules** as the host to set **Disable F10 spawning**, **No Rescue get expensive** and **I'm Attached**. Guests see the saved rules when they press F2.
 - A player's first successful purchase locks their starting funds on the current map. Money Matters remembers this by Steam ID across reconnects and restarts. Each new map starts with its own record. A forwarded item is not a new purchase.
 - The Funding panel replaces the editor with **Starting funds locked** after the first receipt. Earnings, further purchases and forwarding still work. A material order counts once delivery succeeds.
-- Install 0.2.27 on every computer. The saved history reconstructs starting funds even for operators who are offline.
+- Install 0.2.56 on every computer. The saved history reconstructs starting funds even for operators who are offline.
 
-## Rescues are expensive
+## I'm Attached
 
-Open **F2 → Shop Rules** as the host. The rule starts off for a new contract. Checking **Rescues are expensive** opens a warning. Choose **Enable rescue fees** to confirm. **Cancel** or Escape returns to Shop Rules without enabling the rule. F2 closes the menu without confirming.
+Open a saved contract as host, select **Shop Rules** and check **I'm Attached**. Confirm to start a separate lock for the configured period. Cancel or Escape leaves the checkbox off. The timer uses the host’s real-world clock, continues while the game is closed and follows the contract across maps. The checkbox unlocks when the timer ends. The rule stays on until the host unchecks it.
 
-Confirming **Rescues are expensive** locks Money Matters and rescue fees for **24 real-world hours** on this contract only. The host saves the time in the contract journal. The countdown continues while the game is closed.
+The restriction covers solo play, the multiplayer host and every guest, including players who join later. F2 shows guests the rule and its countdown. The host also rejects quick changes sent by guests while the rule is active. The physical coupler, loose attachments and the Forward Station remain available. Other contracts and ordinary Dirt Town sessions are unaffected.
 
-When the countdown ends, **You can turn this off now** appears and the checkbox becomes editable. Rescue fees remain on until the host unchecks the box. Enabling the rule again starts a new 24-hour lock. Other settings remain editable throughout.
+Install 0.2.56 on each PC. If a game update prevents the mod from verifying all the attachment controls, Shop Rules reports the feature as unavailable. A saved setting retains its timer. Check the loader log before relying on the restriction on a new game build.
 
-When enabled, any of the three conditions below can start a rescue for a driver. Getting into an already overturned vehicle does not start a timer. The host and guests see minutes and seconds at the top of the screen. The driver's own countdown appears first.
+## No Rescue get expensive
+
+Open **F2 → Shop Rules** as the host. The rule starts off for a new contract. Checking **No Rescue get expensive** opens a warning. Choose **Enable rescue fees** to confirm. **Cancel** or Escape returns to Shop Rules without enabling the rule. F2 closes the menu without confirming.
+
+Confirming **No Rescue get expensive** locks Money Matters and rescue fees for the configured period on this contract only (24 real-world hours by default). The host saves the time in the contract journal. The countdown continues while the game is closed.
+
+When the countdown ends, **You can turn this off now** appears and the checkbox becomes editable. Rescue fees remain on until the host unchecks the box. Enabling the rule again starts a new lock. Other settings remain editable throughout.
+
+When enabled, any of the three conditions below can start a rescue for a driver. Getting into an already overturned or flooded personal vehicle does not start a timer. The host also checks unattended rentals for tipping and flooding. The host and guests see minutes and seconds at the top of the screen. The driver's own countdown appears first.
 
 | Vehicle weight | Time to recover |
 |---|---|
@@ -211,21 +458,21 @@ When enabled, any of the three conditions below can start a rescue for a driver.
 |---|---|---|
 | Tipped | The chassis reaches 90° from upright, or stays at 75° or more for at least 0.75 seconds. | Bring it back to within 60° of upright. |
 | Flooded | Dirt Town reports the engine flooded state used for its respawn hint. A switched-off engine alone has no effect. | Clear the flooded state. |
-| Stuck | A seated driver gives at least half throttle or matching track input for 10 seconds with the brakes released and less than 35 cm of horizontal progress. | Move at least 1 m from the recorded position. |
+| Stuck | Treads or wheels spin at 0.5 m/s or more for 3 seconds with a driver seated, brakes released, at least one wheel off the ground throughout and less than 35 cm of horizontal progress. The first 15 seconds are a warning. | Regain wheel contact for two consecutive samples or move at least 3 m horizontally. Full support also clears older warnings after two samples. |
 
-The tilt and movement thresholds are mod settings in the code. The game supplies the chassis orientation, controls, position and engine state. The movement test can also trigger when a machine pushes against heavy resistance. Parking, braking and pivoting in place are excluded. Getting out or releasing the throttle alone does not clear a stuck timer. An incident can have several simultaneous causes, with only one debit.
+The tilt and movement thresholds are mod settings in the code. The game supplies the chassis orientation, controls, position, tread speed, wheel contact flags and engine state. Full ground contact resets the three-second test even if the wheels are slipping. Parking, braking and pivoting in place are excluded. Getting out or releasing the throttle alone does not clear a stuck timer. An incident can have several simultaneous causes, with only one debit.
 
-The host uses the vehicle mass available to the pricing system. It uses the model estimate if a weight is missing. A vehicle must have a recognized chassis and a valid orientation. The mod samples the chassis four times a second when enabled. It uses the vehicle's vertical axis and leaves a small margin for rocking at the edge of a rollover. Network reports go through the shop connection. The host checks the driver, machine and current condition and saves the result. An unverified observation cannot trigger a charge.
+The host uses the vehicle mass available to the pricing system. It uses the model estimate if a weight is missing. The mod checks vehicles four times a second when enabled. Tilting and motion checks require a recognized chassis and a valid orientation. For personal equipment the engine check needs a verified driver and a change from a dry engine to a flooded one. If the engine reading disappears, that alone cannot trigger a charge or clear a reported flood. It uses the vehicle's vertical axis and leaves a small margin for rocking at the edge of a rollover. Network reports go through the shop connection. The host checks the driver, machine and current condition and saves the result. An unverified observation cannot trigger a charge.
 
-Recover the vehicle before the deadline to cancel the timer. If the host verifies the vehicle still needs help at expiry, the original driver pays **$10,000 once**. Leaving the seat, handing off the vehicle or disconnecting does not move that charge to somebody else. Balances can go below zero and job earnings pay down the debt. A new incident requires recovery first. Disabling the rule cancels pending timers.
+Recover the vehicle before the deadline to cancel the timer. If the host verifies the vehicle still needs help at expiry, the original driver pays **$10,000 once** for personal vehicles. For a rental the pool pays the same fee, including when the pool has insufficient funds. Leaving the seat, handing off the vehicle or disconnecting does not move that charge to somebody else. Balances can go below zero and job earnings pay down the debt. A new incident requires recovery first. Disabling the rule cancels pending timers.
 
 ### Early recovery
 
-On supported builds the mod checks the selected vehicle before Dirt Town draws the in-cab respawn prompt. A matching rescue replaces the original prompt and button. Ordinary resets, on-foot actions and game-over dialogs keep their usual behavior. The shop trailer also checks the selected vehicle before respawning or removing it.
+On supported builds the mod checks the selected vehicle before Dirt Town draws the in-cab respawn prompt. A matching rescue replaces the original prompt and button. Ordinary resets, on-foot actions and game-over dialogs keep their usual behavior. While the rule is active the station offers Despawn and blocks Respawn. The in-cab recovery prompt remains available.
 
 Check for `In-cab dialog replacement: enabled` in `Mods/modloader.log`. On the driver's PC, look for `RESPAWN_DIALOG` in `DirtTownMoneyMatters.log` with `result=replaced`, then `result=confirmed` or `result=canceled`. If the game changes the dialog code and the mod cannot verify the call, the loader log reports `unavailable` and the original dialog remains.
 
-During a timer the original driver may check the fee box and press **Respawn** or **Despawn**. Other players can help recover it manually. They cannot authorize a fee for another driver. Actions on other vehicles are unaffected. The rule is independent of the F10 setting.
+For a personal vehicle only the original driver can approve an early recovery fee. Other players can help recover it manually. Any operator can approve a rental Despawn from Rented Items. The dialog shows the resulting pool balance. Actions on other vehicles are unaffected. The rule is independent of the F10 setting.
 
 The host validates the sender, session, incident number and machine, then saves a single $10,000 debit. The mod releases the requested game action only after that debit is on the ledger. The same incident cannot charge a second fee on expiry. If the game refuses the action after payment, retry it while the incident is still marked paid. A connection failure can interrupt the action after payment. Reconnect and check the balance before retrying. A map change or a different vehicle cancels the pending action. A saved payment survives restart. The mod never repeats an old reset automatically after a restart.
 
@@ -233,7 +480,7 @@ The host saves absolute deadlines with the map. Time away counts toward the dead
 
 ## Pricing and balances
 
-- **$20,400** is the starting amount for a new account and the maximum starting amount the host can enter. Earnings and previously earned balances brought forward can exceed the manual limit. Existing map balances and purchases are preserved.
+- **starting_money_max** ($20,400 by default) is the starting amount for a new account and the maximum starting amount the host can enter. Earnings and previously earned balances brought forward can exceed the manual limit. Existing map balances and purchases are preserved.
 - By default, a numbered contract keeps balances across maps. Legacy standalone map forwarding requires a verified set of objectives.
 - Shop Rules wraps text at spaces and shows the current forwarding status.
 - Five stock items have new default prices. Other stock items keep their normal prices. Only modded vehicles receive automatic prices, using both dimensions and weight.
@@ -242,15 +489,15 @@ The host saves absolute deadlines with the map. Time away counts toward the dead
 ## Controls and multiplayer
 
 - Guests press **F2** for a read-only **Shop Rules** page. Hosts open **F2 → Shop Rules** for the same information, including current map settings, personal funds and the objective count.
-- New operators start with $20,400. Existing operators keep their balances by default. The host can set up to $20,400 per player before their first purchase on that map.
+- New operators start with the configured amount. Existing operators keep their balances by default. The host can set up to the configured limit per player before their first purchase on that map.
 - Shop prices, funds, purchases, the F10 setting and objective progress are sent over the game connection. Each computer keeps a timestamped event log beside the DLL.
 - Automatic pricing is limited to modded vehicles. The host can still edit any available item, including stock vehicles.
-- Open **F2 → Shop Rules** and hover over the F10 confirmation count to check each connected guest. Use 0.2.27 on the host and all guests for matching prices and rules.
-- F2, Escape and the Close button release this mod’s mouse and input focus. If the loader tries to open its spawner while blocked, the mod hides it and asks its Close button to release the loader’s own mouse hold.
+- Open **F2 → Shop Rules** and hover over the F10 confirmation count to check each connected guest. Use 0.2.56 on the host and all guests for matching prices and rules.
+- Escape returns from Player Settings. On the main F2 page, F2, Escape and the Close button release this mod’s mouse and input focus. If the loader tries to open its spawner while blocked, the mod hides it and asks its Close button to release the loader’s own mouse hold.
 
 ## Changes in 0.1.5
 
-Use **F2 → Shop Rules → Disable F10 spawning** to block Mod Loader’s spawner for everyone on the current map. Choose **Disable F10** to confirm the 24-hour restriction. Cancel or Escape leaves the setting unchanged. Closing the host menu keeps the rule in effect.
+Use **F2 → Shop Rules → Disable F10 spawning** to block Mod Loader’s spawner for everyone on the current map. Choose **Disable F10** to confirm the restriction. Cancel or Escape leaves the setting unchanged. Closing the host menu keeps the rule in effect.
 
 Setting a price to **$0** removes that item from sale. The editor uses the station’s button renderer where available, with an outlined fallback. Prices and starting amounts follow the Windows regional settings on each computer.
 
@@ -279,7 +526,7 @@ The fallback illustrations are drawn by the DLL. They represent equipment types 
 
 As host, press **F2** during a contract to open or close the controls. Switch directly between **Shop Prices**, **Funding** and **Shop Rules** using the tabs beneath the contract number. A solo player is the host. You can open it anywhere on the map. If the shop data or save path is still loading, a status panel opens first and switches to the editor automatically.
 
-For an update, replace both files in the existing mod folder on every PC. The new version reads earlier ledgers. Map and objective records require at least 0.1.6. Keep a copy of an older save and its matching ledger if you plan to downgrade. Version 0.2.27 uses the `host controls` setting. The loader adds it with the F2 default even if it previously wrote `host menu = Ctrl+F1` in the INI. The old line is ignored.
+For an update, replace both files in the existing mod folder on every PC. The new version reads earlier ledgers. Map and objective records require at least 0.1.6. Keep a copy of an older save and its matching ledger if you plan to downgrade. Version 0.2.56 uses the `host controls` setting. The loader adds it with the F2 default even if it previously wrote `host menu = Ctrl+F1` in the INI. The old line is ignored.
 
 The log should show `Host controls binding = F2`, `shop integration ready`, and `Map session ready. host, slot 0`. An earlier version could stop at `check 60` when the loader was sharing a shop lookup. This build verifies the original function through Mod Loader and preserves the earlier callback. If the loader cannot verify a hook, F2 shows a startup notice and the original shop stays active.
 
@@ -287,13 +534,13 @@ The log should show `Host controls binding = F2`, `shop integration ready`, and 
 - **Shop prices** opens on **Vehicles**. Use the category buttons for **All**, **Vehicles**, **Attachments**, **Trailers**, **Materials** and **Mods**. **Other** appears for uncategorized entries. Select a picture to edit its price. The search box matches names and item IDs within the current category.
 - **Mods** groups added items across categories. Items also appear under their regular category with a MOD badge. The game supplies the thumbnails first. Hover over a picture or the selected title to see the item ID.
 - **Save price** records the current value on this map. **Use automatic price** restores size and weight pricing for a modded vehicle. **Restore default** returns a listed stock item to the table below. **Restore game default** returns other items to game pricing. The header explains the $0 rule. Entering zero changes the button to **Remove from SHOP**. Saving **$0** hides the item from SHOP and rejects new purchases, including stale quotes. F2 still lists it as **Off sale**. Existing buyers keep their unlocks and purchase history.
-- **Funding** lists the players on this map. Select a player and save an amount up to $20,400 before they make their first purchase on this map.
-- Grouping updates as you type. Use the local decimal separator and up to two decimal places. For example, the same price can appear as `1,100,000.50` or `1.100.000,50`. The maximum shop price is $1,200,000. The maximum account balance is $1,000,000,000. The ledger uses cents. The game's shop can round its native display.
-- Money Matters applies the contract multiplier to increases in the host’s job rewards and material sale shares for connected accounts. Your regular Dirt Town balance stays separate. Map unlocks stay separate from global ownership. Paint services and unrelated mod spawners are outside this item shop.
+- **Funding** lists the players on this map. Select a player and save an amount up to the configured limit before they make their first purchase on this map.
+- Grouping updates as you type. Use the local decimal separator and up to two decimal places. For example, the same price can appear as `1,100,000.50` or `1.100.000,50`. The maximum shop price follows the host’s **max_allowed_pricing** setting, which defaults to $1,200,000. The maximum account balance is $1,000,000,000. The ledger uses cents. The game's shop can round its native display.
+- The host credits each connected account its share of new job rewards and material sales. Your regular Dirt Town balance stays separate. Map unlocks stay separate from global ownership. Paint services and unrelated mod spawners are outside this item shop.
 
 ## Player balances
 
-A numbered contract keeps your funds and purchases in its own ledger. Returning operators resume at their contract balance. If the host switches forwarding off, each new unfinished map starts with the configured funds. The game displays each confirmed balance after synchronization. Your PC keeps your ordinary balance locally and restores it on exit. The mod does not send your ordinary balance to the host or other players. If the game build’s profile saves cannot be verified, Money Matters remains inactive.
+A numbered contract keeps your funds and purchases in its own ledger. Returning operators resume at their contract balance. If the host switches forwarding off, each new unfinished map starts with the configured funds and no purchased equipment unlocks. The game displays each confirmed balance after synchronization. Your PC keeps your ordinary balance locally and restores it on exit. The mod does not send your ordinary balance to the host or other players. If the game build’s profile saves cannot be verified, Money Matters remains inactive.
 
 ### Normal shop and equipment unlocks
 
@@ -329,7 +576,13 @@ In an active Money Matters game, a mismatch opens a message after the guest load
 
 The host log records the two releases under `VERSION_HELLO`. The guest logs `VERSION_MISMATCH` when the notice arrives and `VERSION_OK_CLICK` when the player dismisses it. Check the host log for `VERSION_OK` with `kick=sent` and then `DISCONNECTED` for the same slot. The host checks the current connection and Steam identity again before using Dirt Town's Kick action. If the action is unavailable, the host receives a prompt to kick that slot manually.
 
-Both ends must support this exchange. Guests without the plugin and builds predating 0.2.25 cannot report their version or show the new dialog. The host does not infer a mismatch from a silent connection. This check uses the reported version and does not verify the contents of another PC's DLL.
+### Guests without Money Matters
+
+Guests without the plugin and builds predating 0.2.25 cannot report a version or show the warning. A disabled plugin or a failed load can also leave a guest silent. The host checks the version report from each connection. It cannot inspect the files on the guest's PC.
+
+In an active multiplayer contract, `WAIT_FOR_PLAYER` means the host has finished transferring map records and is waiting for native player updates. `WAIT_FOR_MOD` means the host has a starting position. A valid version report ends the check for that connection. A gap in later messages cannot cause a missing-mod kick. Reconnecting starts a new check. Solo games, ordinary hosts and guests waiting for a host reply perform no removals.
+
+After 10 meters of horizontal displacement without a report, look for `MISSING_MOD` with `kick=sent`, followed by `DISCONNECTED`. Kicks within half a second share a banner. A later group gets its own five seconds. If transfer or player movement cannot be verified, the guest stays connected. If the movement threshold is met and the kick routine is unavailable or refuses the kick, the host gets a request for manual removal.
 
 ### Check the contract mode in the log
 
@@ -337,7 +590,7 @@ The host log shows **SYSTEM_TX** when a saved change is sent and **SYSTEM_ACK** 
 
 ## F10 spawning
 
-The host can uncheck the rule after its countdown reaches zero. It stays on until the host unchecks it. Confirming it again starts another 24 hours. While either timed rule is locked, leaving the clipboard keeps the contract armed. Other contracts remain independent.
+The host can uncheck the rule after its countdown reaches zero. It stays on until the host unchecks it. Confirming it again starts a new lock. While any timed rule is locked, leaving the clipboard keeps the contract armed. Other contracts remain independent.
 
 While Money Matters is armed, the checkbox blocks the entire Mod Loader spawner panel, including machines, attachments, trailers and its other actions. The shop trailer, purchased items and normal use of spawned equipment stay available. A remapped spawner key opens the same panel and follows the same rule. Other mods' spawning tools are outside this setting.
 
@@ -367,7 +620,7 @@ Only verified stock entries receive these defaults. The Tipper Body is an attach
 
 Only modded vehicles are eligible. The host reads the dimensions from the vehicle file or measures the model's bounding box. It reads the configured mass from the vehicle or its component bodies. Missing measurements use estimates by equipment type. The host calculates prices in the background and shares them with guests.
 
-| Length × width × height | Mass | Automatic price when both inputs match |
+| Length × width × height | Mass | Automatic price with the default limit when both inputs match |
 | ---: | ---: | ---: |
 | 40 m³ | 5 metric tons | $90,000 |
 | 120 m³ | 20 metric tons | $150,000 |
@@ -378,7 +631,9 @@ Only modded vehicles are eligible. The host reads the dimensions from the vehicl
 | 1,500 m³ | 250 metric tons | $1,100,000 |
 | 3,500 m³ | 350 metric tons | $1,200,000 |
 
-Each measurement is interpolated between its own scale points. The price uses the geometric mean of the two amounts, each capped at $1 million. An additional amount applies only when the vehicle weighs at least 180,000 kg and its bounding box measures at least 1,000 m³. That amount is the geometric mean of the surpluses above $1 million. Prices round to $1,000 within the $90,000 to $1,200,000 range. Below either threshold, the maximum is $999,000.
+With the default limit, each measurement is interpolated between its own scale points. The price uses the geometric mean of the two amounts, each capped at $1 million. An additional amount applies only when the vehicle weighs at least 180,000 kg and its bounding box measures at least 1,000 m³. That amount is the geometric mean of the surpluses above $1 million. Prices round to $1,000 within the $90,000 to $1,200,000 range. Below either threshold, the maximum is $999,000.
+
+For a custom limit, the host scales the portion of the curve above $90,000 to the new maximum before rounding. A limit at or below $90,000 sets every automatic price to that limit.
 
 On load, the mod recalculates prices recorded as automatic. A host override within the shop limit stays fixed until changed, even if the host entered the same number as the automatic price. Version 0.1.6 recorded clicks on **Use automatic price** like a manual edit. To recalculate one of those prices, click **Use automatic price** once in 0.1.16.
 
@@ -394,7 +649,7 @@ The loader log reports the category counts, number of mod items and available of
 
 **Player Funds** appears in the upper right of the forward station board. It lists balances for players recorded on this map, including returning players. The minus button folds the panel. **Purchased Items** lists successful purchases with local time, player, item, price and a **Current** or **Forwarded** label. Use the search box to filter by player or item. Hover over a buyer for the numeric identifier.
 
-Buy using the station's normal shop, which groups vehicles and trailers under Machines. The shop receives a temporary list with the map prices while drawing. The underlying game price list stays intact. The host checks identity from the connection, the quote, balance and previous purchases. A machine or attachment becomes available to the buyer on the board and follows them to the next qualifying job. Another player can buy their own copy. The game still handles driving, seating and use of spawned machines. Native limits on delivery space, machines already in use and valid attachment combinations still apply.
+Buy using the station's normal shop, which groups vehicles and trailers under Machines. The shop receives a temporary list with the map prices while drawing. The underlying game price list stays intact. The host checks identity from the connection, the quote, balance and previous purchases. A machine or attachment becomes available to the buyer on the board and carries over to a new job when forwarding is enabled. Another player can buy their own copy. The game still handles driving, seating and use of spawned machines. Native limits on delivery space, machines already in use and valid attachment combinations still apply.
 
 Materials are single deliveries. A refused delivery returns the reserved funds. Wait for the purchase to be saved before leaving. The text on some native shop panels can still describe the original account or cross-map system.
 
@@ -418,11 +673,13 @@ The rule tests cover opening and canceling the warning, F2 and Escape, loss of t
 
 The recovery tests send real ImGui mouse clicks to both confirmation buttons, Cancel and the fee checkbox. Simulated game calls cover both station and cab actions, a pending timer, loss of the target, ownership changes and input release. The multiplayer test checks slot 8, repeated or stale packets, the wrong driver, a concurrent timeout, a free recovery and a restarted host. It uses mock connections and native game calls. The game executables are inspected as data.
 
+For a live flooding check, enable the rule and drive a healthy vehicle into deep water without rolling over. Check that Dirt Town reports a flooded engine and both players see the same countdown. Exit the seat, recover the vehicle and check both balances. Repeat with a rollover during the flood and verify that only one timer runs. Check the early respawn fee on a separate incident.
+
 For a live rescue check, use the same DLL on both machines and arm Money Matters on the host. Stay in the tipped vehicle and open the normal respawn menu. Verify that only the dark warning appears and that the button is disabled. Cancel the warning on the guest and check the balance on both screens. Then repeat, check the box and accept the fee. Verify one `RESCUE_CHARGE` on the host and the same balance on both screens. Check that an unrelated vehicle still works normally.
 
 For a live rescue check, try a guest driving another player's vehicle. Confirm both screens show the same timer after the guest exits. Recover one vehicle in time and leave another tipped through expiry. Check both balances after rejoining and confirm only one charge. Check Funding before purchase, after purchase and after a successful vehicle spawn.
 
-For a live shop check, use one host and one guest. Turn the F10 rule on with the guest's spawner open. Confirm that it closes, then try F10 on both computers with the host menu closed. After 24 hours, turn the rule off, check that the panel can open, then re-enable the rule before reloading the map. Open F2 as the guest and compare Shop Rules with the host’s page. Set different balances, buy the same machine as each player in turn and try having the other player drive it before buying it. Check that only the first buyer can order it until the second purchase. Test a supply order, reconnect, then reopen the same save and another map. Confirm the ledger stays with the intended save. Verify forwarding on a test contract with three jobs. Earn funds on the first map and check both balances on the second. Turn forwarding off, then enter the third map and verify both configured starting amounts. Replaying the first map should preserve the current balances and equipment.
+For a live shop check, use one host and one guest. Turn the F10 rule on with the guest's spawner open. Confirm that it closes, then try F10 on both computers with the host menu closed. When the lock expires, turn the rule off, check that the panel can open, then re-enable the rule before reloading the map. Open F2 as the guest and compare Shop Rules with the host’s page. Set different balances, buy the same machine as each player in turn and try having the other player drive it before buying it. Check that only the first buyer can order it until the second purchase. Test a supply order, reconnect, then reopen the same save and another map. Confirm the ledger stays with the intended save. Verify forwarding on a test contract with three jobs. Earn funds on the first map and check both balances on the second. Turn forwarding off, then enter the third map and verify both configured starting amounts. Replaying the first map should preserve the current balances and equipment.
 
 ## Build from source
 
